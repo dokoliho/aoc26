@@ -460,7 +460,7 @@ expected_part2 = 16
 * Oder mit `String.replace/3` alle Zeilenumbrüche durch einen leeren String ersetzen. Der reguläre Ausdruck `~r/\s/` erfasst dabei alle Whitespace-Zeichen, also auch Leerzeichen oder `\r` bei Windows-Zeilenenden.
 
 ```elixir
-
+join_lines = &String.replace(&1, ~r/\s/, "")
 ```
 
 ```elixir
@@ -484,7 +484,11 @@ join_lines.(example_input_part2) == expected_barcode_part2
 Beides lässt sich als Pipe schreiben.
 
 ```elixir
-
+solve_part2 = fn input ->
+  input
+  |> join_lines.()
+  |> min_instructions.()
+end
 ```
 
 ### Prüfung und Ergebnis
@@ -510,3 +514,5 @@ Der Barcode ist jetzt so lang wie der ganze Input zusammen, also deutlich länge
 Wenn die Rechnung spürbar dauert, ist das die Stelle zum Optimieren. Die meisten `m` scheitern schon an einem sehr frühen Konflikt, aber `classes` baut trotzdem erst alle Klassen komplett auf, bevor `period_fits` prüft. Eine schnellere Variante würde die Zeichen einzeln durchgehen, sich pro Rest den ersten festen Buchstaben merken und **beim ersten Konflikt sofort abbrechen**. In Elixir geht das mit `Enum.reduce_while/3`. Das ist ein `reduce`, das mit `{:halt, wert}` vorzeitig aufhören kann, ähnlich wie ein `break` in einer Python-Schleife.
 
 Erst messen, dann optimieren: Wenn die Laufzeit oben im Bereich von Sekunden liegt, lohnt sich der Umbau nicht.
+
+<!-- livebook:{"offset":17920,"stamp":{"token":"XCP.RKy8hVqvocC26kLt5kXG4AVaa7MH3c9h0bYBpRSIHfLGEuUy3m5TAlROA5t0goi5tt5MOHnoMTFy5fqyo78dPEV7qRDaY_yWWOQ2mvSVfEXBXVQiwEc","version":2}} -->
