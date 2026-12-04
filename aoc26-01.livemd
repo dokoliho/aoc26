@@ -1,0 +1,117 @@
+# AoC 2026 - Tag 1
+
+```elixir
+Mix.install([
+  {:kino_aoc, "~> 0.1.7"}
+])
+```
+
+## Input
+
+Eine Smart Cell, die den persönlichen Input in die Variable `puzzle_input` einliest. Der Session-Cookie kommt aus dem Livebook-Secret `AOC_SESSION`.
+
+<!-- livebook:{"attrs":"eyJhc3NpZ25fdG8iOiJwdXp6bGVfaW5wdXQiLCJkYXkiOiIxIiwic2Vzc2lvbl9zZWNyZXQiOiJBT0NfU0VTU0lPTiIsInllYXIiOiIyMDI2In0","chunks":null,"kind":"Elixir.KinoAOC.HelperCell","livebook_object":"smart_cell"} -->
+
+```elixir
+{:ok, puzzle_input} =
+  KinoAOC.download_puzzle("2026", "1", System.fetch_env!("LB_AOC_SESSION"))
+```
+
+Das Beispiel aus der Aufgabenstellung als alternativer Input in der Variablen `example`, dazu die erwarteten Ergebnisse für Teil 1 und Teil 2.
+
+```elixir
+example = """
+57
+57
+55
+57
+76
+78
+57
+45
+43
+78
+43
+76
+43
+78
+57
+45
+57
+76
+43
+43
+76
+"""
+
+expected_part1 = 186276
+expected_part2 = 193050
+```
+
+## Lösung
+
+Die Funktion `parse` schickt den übergebenen Input durch eine Pipeline. Der Pipe-Operator `|>` übergibt das Ergebnis eines Schritts immer als **erstes Argument** an die nächste Funktion.
+
+1. `String.split/1` zerlegt den String an Whitespace (Leerzeichen und Zeilenumbrüche) in eine Liste von Strings.
+2. `Enum.map/2` wandelt jeden String in einen Integer um. Das erste Argument ist die Liste aus der Pipe, das zweite die Funktion `String.to_integer/1`. Das `&` erzeugt eine Funktionsreferenz, und `/1` (die Stelligkeit, engl. *arity*) gehört in Elixir zum Funktionsnamen.
+3. `Enum.frequencies/1` zählt, wie oft jede Zahl vorkommt. Das Ergebnis ist eine **Map**, Elixirs Schlüssel-Wert-Struktur und damit das Gegenstück zum Python-Dictionary. Hier entspricht sie einem Python-`Counter`: Schlüssel ist die Zahl, Wert ihre Häufigkeit, z. B. `%{57 => 6, 43 => 5, ...}`.
+
+```elixir
+parse = fn input ->
+  input
+  |> String.split()
+  |> Enum.map(&String.to_integer/1)
+  |> Enum.frequencies()
+end
+```
+
+Die Funktion `product_of_top3` bekommt eine solche Map und eine Sortierreihenfolge `order` (`:desc` für die häufigsten, `:asc` für die seltensten Zahlen).
+
+1. `Enum.sort_by/3` sortiert die Einträge nach ihrer Häufigkeit. Beim Iterieren über eine Map erhält man `{schlüssel, wert}`-Tupel, die per Pattern Matching direkt zerlegt werden.
+2. `Enum.take/2` nimmt die ersten drei Einträge.
+3. `Enum.map/2` reduziert die Tupel wieder auf die Zahlen.
+4. `Enum.product/1` multipliziert sie.
+
+Nicht genutzte Variablen beginnen mit einem Unterstrich (`_number`, `_count`). Sonst warnt der Compiler.
+
+```elixir
+product_of_top3 = fn frequencies, order ->
+  frequencies
+  |> Enum.sort_by(fn {_number, count} -> count end, order)
+  |> Enum.take(3)
+  |> Enum.map(fn {number, _count} -> number end)
+  |> Enum.product()
+end
+```
+
+Die Funktion `solve` bekommt den Input (`example` oder `puzzle_input`) und die Sortierreihenfolge und führt `parse` und `product_of_top3` nacheinander aus. Anonyme Funktionen werden mit Punkt aufgerufen: `parse.(...)`.
+
+```elixir
+solve = fn input, order -> input |> parse.() |> product_of_top3.(order) end
+```
+
+## Teil 1: die drei häufigsten Zahlen
+
+Prüfung am Beispiel. Der Pin-Operator `^` vergleicht mit dem vorhandenen Wert von `expected_part1`, statt neu zu binden. Stimmt das Ergebnis nicht, bricht die Zelle mit einem `MatchError` ab.
+
+```elixir
+^expected_part1 = solve.(example, :desc)
+```
+
+```elixir
+solve.(puzzle_input, :desc)
+```
+
+## Teil 2: die drei seltensten Zahlen
+
+Achtung: Bei den seltensten Zahlen sind Gleichstände (z. B. mehrere Zahlen mit Häufigkeit 1) wahrscheinlicher. Dann ist nicht eindeutig, welche drei `Enum.take/2` auswählt.
+
+```elixir
+^expected_part2 = solve.(example, :asc)
+```
+
+```elixir
+solve.(puzzle_input, :asc)
+```
+
+<!-- livebook:{"offset":3659,"stamp":{"token":"XCP.bmcBlLX0GNI57QfbU1nxk458aWY4VvnT4edc-K1wG630lAx2mo1gRDpv-F479MQbvG1qjBiVcwD5DvPYLpmbsuFl6TkhcBNxhp9YCdrwP1UPUncr_rs","version":2}} -->

@@ -1,0 +1,374 @@
+# AoC 2026 - Tag 3
+
+```elixir
+Mix.install([
+  {:kino_aoc, "~> 0.1.7"}
+])
+```
+
+## Input
+
+Eine Smart Cell, die den persönlichen Input in die Variable `puzzle_input` einliest. Der Session-Cookie kommt aus dem Livebook-Secret `AOC_SESSION`.
+
+<!-- livebook:{"attrs":"eyJhc3NpZ25fdG8iOiJwdXp6bGVfaW5wdXQiLCJkYXkiOiIzIiwic2Vzc2lvbl9zZWNyZXQiOiJBT0NfU0VTU0lPTiIsInllYXIiOiIyMDI2In0","chunks":null,"kind":"Elixir.KinoAOC.HelperCell","livebook_object":"smart_cell"} -->
+
+```elixir
+{:ok, puzzle_input} =
+  KinoAOC.download_puzzle("2026", "3", System.fetch_env!("LB_AOC_SESSION"))
+```
+
+Die Beispiele aus der Aufgabenstellung als Liste von Tupeln `{raster, erwartete_anzahl}`. `String.duplicate/2` wiederholt einen String, wie `"..." * 5` in Python.
+
+```elixir
+examples = [
+  {String.duplicate("#####\n", 5), 30},
+  {String.duplicate("#.#.#\n.....\n", 3), 5}
+]
+```
+
+## Idee
+
+Gesucht sind vier Bäume `#`, die genau auf den Ecken eines achsenparallelen Quadrats stehen.
+
+Ein Quadrat mit Seitenlänge `d` und linker oberer Ecke in Zeile `r`, Spalte `c` braucht Bäume an diesen vier Stellen:
+
+* `(r, c)` links oben und `(r, c + d)` rechts oben
+* `(r + d, c)` links unten und `(r + d, c + d)` rechts unten
+
+**Kernidee: Verschieben und mit UND verknüpfen.** Für eine feste Seitenlänge `d` betrachten wir immer zwei Zeilen im Abstand `d`, eine obere `top` und eine untere `bottom`. Dann legen wir vier „Kopien“ übereinander:
+
+* `top`, also die obere Zeile
+* `top` um `d` Spalten verschoben
+* `bottom`, also die untere Zeile
+* `bottom` um `d` Spalten verschoben
+
+Wo in **allen vier** Kopien ein Baum steht, liegt die linke obere Ecke eines Quadrats. Wir müssen am Ende also nur zählen, an wie vielen Stellen das zutrifft. Gedreht wird dabei nichts, nur verschoben.
+
+**Trick: Zeilen als Zahlen.** Wir speichern jede Zeile als ganze Zahl, bei der Bit `c` gesetzt ist, wenn in Spalte `c` ein Baum steht. Dann ist
+
+* „verschieben“ ein **Bit-Shift** (`>>>`) und
+* „überall gleichzeitig prüfen“ ein bitweises **UND** (`&&&`).
+
+So prüft eine einzige Rechenoperation alle Spalten einer Zeile auf einmal. Elixir-Integer sind beliebig groß, deshalb funktioniert das auch bei sehr breiten Karten.
+
+**Aufwand:** Für jede Seitenlänge `d` (bis zu `n`) und jedes Zeilenpaar (bis zu `n`) eine UND-Verknüpfung über eine Zeile (`n` Bits) ergibt O(n³). Besser geht es im schlimmsten Fall nicht, denn ein volles Raster enthält schon in der Größenordnung n³ Quadrate. Die Bit-Operationen verarbeiten aber 64 Spalten pro Maschinenschritt, das bringt in der Praxis einen großen Faktor.
+
+## Lösung
+
+Wir bauen die Lösung **von unten nach oben** auf: zuerst die kleinen Hilfsfunktionen, die man einzeln ausprobieren kann, dann die Funktionen, die sie zusammensetzen.
+
+### Bit-Operatoren einbinden
+
+Die Bit-Operatoren `&&&` (UND), `|||` (ODER), `<<<` und `>>>` (Verschieben) liegen im Modul `Bitwise`. `import Bitwise` macht sie ohne Präfix verfügbar. In Livebook gilt ein `import` für alle Zellen darunter.
+
+* `a &&& b`: bitweises UND (Python: `a & b`)
+
+* `a ||| b`: bitweises ODER (Python: `a | b`)
+
+* `a <<< n`: um `n` Bits nach links schieben (Python: `a << n`)
+
+* `a >>> n`: um `n` Bits nach rechts schieben (Python: `a >> n`)
+
+```elixir
+import Bitwise
+```
+
+### Schritt 1: Eine Zeile in eine Zahl umwandeln
+
+`row_to_int` macht aus einer Zeile wie `"#.#"` eine Zahl:
+
+1. `String.graphemes/1` zerlegt die Zeile in Zeichen, `Enum.with_index/1` hängt die Spaltennummer an: `[{"#", 0}, {".", 1}, {"#", 2}]`.
+2. `Enum.reduce/3` geht diese Liste durch und baut dabei schrittweise ein Ergebnis auf. Es startet mit `0`, dem Akkumulator `acc`. Für jedes Element liefert die Funktion den neuen Wert von `acc`. In Python entspricht das `functools.reduce` bzw. einer Schleife mit `acc = ...`.
+3. Die anonyme Funktion hat **zwei Klauseln**, ausgewählt per Pattern Matching:
+   * Ist das Zeichen ein `"#"`, wird Bit `c` gesetzt: `1 <<< c` ist eine Zahl, in der nur Bit `c` gesetzt ist, und `|||` verknüpft sie mit dem bisherigen Ergebnis.
+   * Bei jedem anderen Zeichen (`_` passt auf alles) bleibt `acc` unverändert.
+
+Die Klauseln werden von oben nach unten geprüft. Die erste passende gewinnt, deshalb muss die allgemeine `_`-Klausel unten stehen.
+
+```elixir
+row_to_int = fn line ->
+  line
+  |> String.graphemes()
+  |> Enum.with_index()
+  |> Enum.reduce(0, fn
+     {"#", c}, acc -> acc ||| (1 <<< c)  # Baum: Bit c setzen
+     _, acc -> acc                       # Boden: nichts ändern
+  end)
+end
+```
+
+Zum Ausprobieren: `"#.#.."` hat Bäume in Spalte 0 und 2, also Bit 0 und Bit 2, das ergibt 1 + 4 = 5. `Integer.to_string(x, 2)` zeigt die Zahl binär.
+
+Achtung, die Binärdarstellung ist **spiegelverkehrt** zur Zeile: Bit 0 (Spalte 0) steht in der Binärzahl ganz rechts.
+
+```elixir
+x = row_to_int.("#.#..")
+{x, Integer.to_string(x, 2)}
+```
+
+### Schritt 2: Gesetzte Bits zählen
+
+`popcount` zählt die Einsen in einer Zahl, also die Anzahl gefundener Quadrate. `Integer.digits(x, 2)` liefert die Binärziffern als Liste, z. B. `[1, 0, 1]` für 5, und `Enum.sum/1` addiert sie. In Python wäre das `bin(x).count("1")`.
+
+```elixir
+popcount = fn x -> x |> Integer.digits(2) |> Enum.sum() end
+
+popcount.(5)
+```
+
+### Schritt 3: Quadrate einer festen Seitenlänge zählen
+
+`count_for_size` zählt alle Quadrate mit Seitenlänge `d`. Wie in der Idee beschrieben, legen wir dafür vier Kopien der Karte übereinander:
+
+* `rows`: das Original. Hier liegt die linke obere Ecke.
+* `shifted`: jede Zeile um `d` Spalten nach rechts verschoben (`row >>> d`). Dadurch liegt Spalte `c + d` auf Position `c`, also die rechte obere Ecke.
+* `below`: die Karte ohne die ersten `d` Zeilen (`Enum.drop(rows, d)`). Dadurch liegt Zeile `r + d` auf Position `r`, also die linke untere Ecke.
+* `below_shift`: beides zusammen, verschoben und ohne die ersten `d` Zeilen. Das ist die rechte untere Ecke.
+
+Dann werden die vier Kopien zeilenweise verknüpft:
+
+1. `Enum.zip/1` bekommt eine **Liste von Listen** und legt sie nebeneinander. Das Ergebnis sind 4-Tupel mit je einer Zeile aus jeder Kopie, wie `zip(a, b, c, d)` in Python. `zip` hört bei der kürzesten Liste auf. Die untersten `d` Zeilen fallen dadurch automatisch weg, für sie gibt es keine Zeile `r + d`.
+2. Für jedes 4-Tupel bildet `&&&` das bitweise UND aller vier Zeilen. Eine Eins an Stelle `c` bedeutet, dass an allen vier Ecken des Quadrats mit linker oberer Ecke `(r, c)` ein Baum steht.
+3. `popcount` zählt die Treffer pro Zeile, `Enum.sum` addiert alles.
+
+```elixir
+count_for_size = fn rows, d ->
+  # Vier Kopien der Karte für die vier Ecken eines Quadrats mit Seitenlänge d
+  shifted     = Enum.map(rows, fn row -> row >>> d end)  # rechts oben: um d Spalten verschoben
+  below       = Enum.drop(rows, d)                       # links unten: um d Zeilen verschoben
+  below_shift = Enum.drop(shifted, d)                    # rechts unten: beides
+
+  [rows, shifted, below, below_shift]
+  |> Enum.zip()
+  # Schleife 2 (Mitte): über alle Zeilen r, jeweils zusammen mit Zeile r + d
+  |> Enum.map(fn {a, b, c, e} ->
+    # Schleife 3 (innen): über alle Spalten c, versteckt im bitweisen UND,
+    # das alle Spalten einer Zeile auf einmal prüft
+    a &&& b &&& c &&& e
+  end)
+  |> Enum.map(popcount)   # Treffer pro Zeile zählen
+  |> Enum.sum()           # Quadrate mit Seitenlänge d insgesamt
+end
+```
+
+Zum Ausprobieren am vollen 5×5-Raster: Mit Seitenlänge 1 gibt es 4 · 4 = 16 Quadrate. Die Zeilen bauen wir hier direkt mit `row_to_int`.
+
+```elixir
+full_rows = List.duplicate(row_to_int.("#####"), 5)
+count_for_size.(full_rows, 1)
+```
+
+### Schritt 4: Alles zusammensetzen
+
+`solve` liest das Raster ein und summiert über alle möglichen Seitenlängen.
+
+1. `String.split("\n", trim: true)` zerlegt den Input in Zeilen. `trim: true` entfernt leere Einträge, z. B. durch den Zeilenumbruch am Ende. Dann wird jede Zeile mit `row_to_int` zur Zahl.
+2. Die Seitenlänge `d` läuft von 1 bis `Zeilenzahl - 1`. Ein größeres Quadrat passt nicht ins Raster.
+3. `1..(length(rows) - 1)//1` ist ein **Range** mit Schrittweite 1, ähnlich wie `range(1, len(rows))` in Python. Das `//1` ist wichtig: Bei nur einer Zeile wäre das `1..0`, und ohne Schrittweite würde Elixir dann **rückwärts** zählen (1, 0). Mit `//1` ist der Range in diesem Fall einfach leer.
+4. Für jedes `d` wird `count_for_size` aufgerufen, dann wird summiert. `&count_for_size.(rows, &1)` ist wieder die Capture-Kurzform für `fn d -> count_for_size.(rows, d) end`.
+
+```elixir
+solve = fn input ->
+  rows =
+    input
+    |> String.split("\n", trim: true)
+    |> Enum.map(row_to_int)          # jede Zeile wird zur Bitmaske
+
+  # Schleife 1 (außen): über alle möglichen Seitenlängen d = 1, 2, …, Zeilenzahl - 1
+  1..(length(rows) - 1)//1
+  |> Enum.map(fn d -> count_for_size.(rows, d) end)
+  |> Enum.sum()                      # Quadrate aller Seitenlängen zusammen
+end
+```
+
+Bei `Enum.map(row_to_int)` und `Enum.map(popcount)` steht übrigens kein `&`. `row_to_int` ist ja schon eine Variable, die eine Funktion enthält, und kann direkt übergeben werden. Das `&...&1` braucht man nur, wenn man eine Funktion mit zusätzlichen Argumenten oder eine benannte Modulfunktion wie `String.to_integer/1` übergeben will.
+
+## Teil 1
+
+Übersicht über die Beispiele:
+
+```elixir
+for {grid, expected} <- examples do
+  result = solve.(grid)
+  passed = (result == expected)
+  {result, expected, passed}
+end
+```
+
+Strenge Prüfung:
+
+```elixir
+Enum.each(examples, fn {grid, expected} ->
+  ^expected = solve.(grid)
+end)
+```
+
+Der echte Input, mit Laufzeitmessung. `:timer.tc/1` ist eine Erlang-Funktion: Sie führt die übergebene Funktion aus und liefert `{mikrosekunden, ergebnis}`. `#{...}` ist String-Interpolation, wie in Pythons f-Strings.
+
+```elixir
+{micros, result} = :timer.tc(fn -> solve.(puzzle_input) end)
+IO.puts("Laufzeit: #{micros / 1000} ms")
+result
+```
+
+## Teil 2
+
+Jetzt zählen auch **gedrehte** Quadrate. Die Ecken müssen weiterhin auf Bäumen liegen, die Seiten müssen aber nicht mehr waagerecht und senkrecht verlaufen.
+
+Die Beispiele aus Teil 2:
+
+```elixir
+examples_part2 = [
+  {"#...#\n.....\n.....\n.....\n#...#\n", 1},
+  {".#...\n....#\n.....\n#....\n...#.\n", 1},
+  {"..#..\n.....\n#...#\n.....\n..#..\n", 1},
+  {"....#..\n.......\n#......\n.......\n......#\n.......\n..#....\n", 1},
+  {"#..#..#\n.......\n.......\n#..#..#\n.......\n.......\n#..#..#\n", 6},
+  {"..#....\n....#..\n.#....#\n...#...\n#....#.\n..#....\n....#..\n", 6},
+  {"#.###\n.##.#\n##.##\n.#.#.\n.##.#\n", 5},
+  {String.duplicate("#######\n", 7), 196}
+]
+```
+
+### Idee
+
+**Ein Quadrat ist durch eine Ecke und einen Kantenvektor festgelegt.** Nimm eine Ecke `P` und einen Vektor `v = (a, b)`: `a` Spalten nach rechts und `b` Zeilen nach unten. Dreht man `v` um 90°, erhält man `w = (-b, a)`. Die vier Ecken sind dann
+
+* `P`
+* `P + v`: `b` Zeilen tiefer, `a` Spalten weiter rechts
+* `P + w`: `a` Zeilen tiefer, `b` Spalten weiter links
+* `P + v + w`: `a + b` Zeilen tiefer, `a - b` Spalten weiter rechts
+
+Ein Beispiel aus der Aufgabe mit `v = (3, 1)`:
+
+```
+.#...    Zeile 0: P
+....#    Zeile 1: P + v      (1 Zeile tiefer, 3 Spalten rechts)
+.....
+#....    Zeile 3: P + w      (3 Zeilen tiefer, 1 Spalte links)
+...#.    Zeile 4: P + v + w  (4 Zeilen tiefer, 2 Spalten rechts)
+```
+
+Teil 1 ist genau der Sonderfall `b = 0`, also `v = (d, 0)`.
+
+**Jedes Quadrat genau einmal zählen.** Jedes Quadrat hat vier Kanten, also vier mögliche Vektoren `v`, die jeweils um 90° gedreht sind. Genau einer davon hat `a ≥ 1` und `b ≥ 0`, er zeigt also nach rechts bzw. rechts unten. Wenn wir nur solche Vektoren durchgehen, zählen wir jedes Quadrat genau einmal.
+
+**Mit Bitmasken wie in Teil 1.** Für einen festen Vektor `(a, b)` legen wir wieder vier Kopien übereinander, jetzt mit unterschiedlichen Zeilen- und Spaltenverschiebungen:
+
+* Ecke `P`: die Zeilen unverändert
+* Ecke `P + v`: die Zeilen ab `b` (`Enum.drop(rows, b)`), um `a` nach rechts verschoben
+* Ecke `P + w`: die Zeilen ab `a`, um `b` nach **links** verschoben
+* Ecke `P + v + w`: die Zeilen ab `a + b`, um `a - b` verschoben, je nach Vorzeichen nach rechts oder links
+
+Mit UND verknüpfen, Einsen zählen und über alle Vektoren summieren, fertig.
+
+**Aufwand:** Die Schleifen gehen über `a`, über `b`, über die Zeilen und, versteckt im UND, über die Spalten. Das ergibt etwa O(n⁴) Zellprüfungen, jeweils 64 auf einmal. Besser geht es im schlimmsten Fall nicht, denn ein volles n×n-Raster enthält schon in der Größenordnung n⁴ gedrehte Quadrate. Bei rund 100 Zeilen sind das grob eine Million UND-Verknüpfungen. Das ist schnell.
+
+### Schritt 5: In beide Richtungen verschieben
+
+Bisher haben wir nur nach rechts verschoben (`>>>`). Für die Ecke `P + w` brauchen wir jetzt auch die andere Richtung. `shift_by` verschiebt eine Zeile so, dass Spalte `c + k` auf Position `c` landet, für positives und negatives `k`:
+
+* `k ≥ 0`: `row >>> k` wie bisher
+* `k < 0`: `row <<< -k`. Das Linksschieben füllt rechts mit Nullen auf. Spalten, die links aus dem Raster „herausfallen“ würden, gibt es also einfach nicht.
+
+`if … do … else … end` ist in Elixir ein Ausdruck mit Rückgabewert, wie `x if cond else y` in Python. Die Kurzform in einer Zeile schreibt sich `if bedingung, do: …, else: …`.
+
+```elixir
+shift_by = fn row, k ->
+  if k >= 0, do: row >>> k, else: row <<< -k
+end
+
+# Probe: "#.#.." ist 5 (binär 101). Nach links um 1 → 10 (binär 1010), nach rechts um 1 → 2 (binär 10)
+{shift_by.(5, -1), shift_by.(5, 1)}
+```
+
+### Schritt 6: Quadrate zu einem Kantenvektor zählen
+
+`count_for_vector` ist die Verallgemeinerung von `count_for_size`. Der Aufbau ist derselbe: vier Kopien, `Enum.zip`, UND, Einsen zählen. Nur die Verschiebungen unterscheiden sich.
+
+`Enum.zip` hört wieder bei der kürzesten Liste auf. Das ist `corner_vw`, die Zeilen ab `a + b`. Damit werden nur Zeilen `r` betrachtet, bei denen das ganze Quadrat ins Raster passt.
+
+```elixir
+count_for_vector = fn rows, a, b ->
+  # Vier Kopien der Karte, eine pro Ecke; Zeile r jeder Kopie gehört zum Quadrat mit Ecke P in Zeile r
+  corner_p  = rows                                                     # P
+  corner_v  = rows |> Enum.drop(b)     |> Enum.map(&shift_by.(&1, a))      # P + v
+  corner_w  = rows |> Enum.drop(a)     |> Enum.map(&shift_by.(&1, -b))     # P + w
+  corner_vw = rows |> Enum.drop(a + b) |> Enum.map(&shift_by.(&1, a - b))  # P + v + w
+
+  [corner_p, corner_v, corner_w, corner_vw]
+  |> Enum.zip()
+  # Schleife über die Zeilen r; die Spalten prüft das UND auf einmal
+  |> Enum.map(fn {p, v, w, vw} -> p &&& v &&& w &&& vw end)
+  |> Enum.map(popcount)
+  |> Enum.sum()
+end
+```
+
+Zwei Proben: Mit `b = 0` muss dasselbe herauskommen wie bei `count_for_size` aus Teil 1, am vollen 5×5-Raster also 16. Und das gedrehte Beispiel von oben enthält genau ein Quadrat mit `v = (3, 1)`.
+
+```elixir
+rotated_rows =
+  ".#...\n....#\n.....\n#....\n...#."
+  |> String.split("\n", trim: true)
+  |> Enum.map(row_to_int)
+
+{count_for_vector.(full_rows, 1, 0), count_for_vector.(rotated_rows, 3, 1)}
+```
+
+Erwartet: `{16, 1}`.
+
+### Schritt 7: Alles zusammensetzen
+
+`solve_part2` geht alle Kantenvektoren `(a, b)` mit `a ≥ 1` und `b ≥ 0` durch.
+
+Ein Quadrat mit Vektor `(a, b)` braucht `a + b + 1` Zeilen **und** `a + b + 1` Spalten, siehe die Ecken oben. Deshalb begrenzen wir `a + b` auf `limit = min(Zeilenzahl, Spaltenzahl) - 1`. Größere Vektoren können kein Quadrat ergeben, und so sparen wir uns unnötige Rechnungen.
+
+Neu ist eine `for`-Comprehension mit **zwei Generatoren**. Sie entspricht zwei verschachtelten Schleifen, wie `[f(a, b) for a in … for b in …]` in Python. Der zweite Generator darf dabei das `a` aus dem ersten benutzen.
+
+```elixir
+solve_part2 = fn input ->
+  lines = String.split(input, "\n", trim: true)
+  rows = Enum.map(lines, row_to_int)
+
+  height = length(rows)
+  width = lines |> Enum.map(&String.length/1) |> Enum.max()
+  limit = min(height, width) - 1
+
+  # Schleife außen über a, innen über b
+  for a <- 1..limit//1, b <- 0..(limit - a)//1 do
+    count_for_vector.(rows, a, b)
+  end
+  |> Enum.sum()
+end
+```
+
+### Prüfung und Ergebnis
+
+Übersicht über die Beispiele:
+
+```elixir
+for {grid, expected} <- examples_part2 do
+  result = solve_part2.(grid)
+  passed = (result == expected)
+  {result, expected, passed}
+end
+```
+
+Strenge Prüfung:
+
+```elixir
+Enum.each(examples_part2, fn {grid, expected} ->
+  ^expected = solve_part2.(grid)
+end)
+```
+
+Der echte Input, mit Laufzeitmessung:
+
+```elixir
+{micros, result} = :timer.tc(fn -> solve_part2.(puzzle_input) end)
+IO.puts("Laufzeit: #{micros / 1000} ms")
+result
+```
+
+<!-- livebook:{"offset":16597,"stamp":{"token":"XCP.kghNKBeivFX6ywxbXGfBdVkFt04CXuOSjVDQ6KMy-3iE9DaNltzZZd1_IgidRkBYlXbVhIGIPUTVzL2y78jZznpWPaUQ_ojNKjeWZGsSx4Z669ZNNZM","version":2}} -->

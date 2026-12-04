@@ -1,0 +1,234 @@
+# AoC 2026 - Tag 2
+
+```elixir
+Mix.install([
+  {:kino_aoc, "~> 0.1.7"}
+])
+```
+
+## Input
+
+Eine Smart Cell, die den persönlichen Input in die Variable `puzzle_input` einliest. Der Session-Cookie kommt aus dem Livebook-Secret `AOC_SESSION`.
+
+<!-- livebook:{"attrs":"eyJhc3NpZ25fdG8iOiJwdXp6bGVfaW5wdXQiLCJkYXkiOiIyIiwic2Vzc2lvbl9zZWNyZXQiOiJBT0NfU0VTU0lPTiIsInllYXIiOiIyMDI2In0","chunks":null,"kind":"Elixir.KinoAOC.HelperCell","livebook_object":"smart_cell"} -->
+
+```elixir
+{:ok, puzzle_input} =
+  KinoAOC.download_puzzle("2026", "2", System.fetch_env!("LB_AOC_SESSION"))
+```
+
+Die Beispiele aus der Aufgabenstellung. Diesmal gibt es mehrere, deshalb stehen sie als Liste von Tupeln `{programm, erwartete_distanz}` in der Variablen `examples`.
+
+```elixir
+examples = [
+  {"obbvb", 16},
+  {"roygbv", 11},
+  {"vbgyor", 30},
+  {"vvvvvv", 35}
+]
+```
+
+## Idee
+
+Die Wegpunkte wiederholen sich mit Periode 6. Wir nummerieren die Farben deshalb durch (`r` = 0, `o` = 1, `y` = 2, `g` = 3, `b` = 4, `v` = 5) und rechnen mit Resten modulo 6.
+
+Zwei Beobachtungen vereinfachen die Aufgabe:
+
+1. Nach jedem Befehl steht der Roboter **auf einem Wegpunkt genau der angegebenen Farbe**. Die Distanz eines Schritts hängt also nur von der vorherigen und der neuen Farbe ab, nicht von der absoluten Position.
+
+2. Die Distanz von Farbe `from` zu Farbe `to` ist `(to - from) mod 6`, mit einer Ausnahme: Bei gleicher Farbe ist sie nicht 0, sondern 6, weil der Roboter immer zum *nächsten* Wegpunkt fährt. Die Formel `rem(to - from + 5, 6) + 1` liefert genau Werte von 1 bis 6.
+
+Warum `+ 5` und dann `+ 1`? `rem(..., 6)` liefert Werte von 0 bis 5. Wir brauchen aber 1 bis 6. Also ziehen wir vor dem Modulo 1 ab und addieren danach wieder 1. Zusätzlich addieren wir vorher 6, damit der Wert nie negativ wird. −1 + 6 ergibt die `+ 5`.
+
+Beispiele zur Formel:
+
+* `o` → `v` (vorwärts): rem(5 − 1 + 5, 6) + 1 = rem(9, 6) + 1 = 3 + 1 = **4**
+* `v` → `o` (über das Ende des Musters hinweg): rem(1 − 5 + 5, 6) + 1 = rem(1, 6) + 1 = 1 + 1 = **2**, nämlich v → r → o
+* `b` → `b` (gleiche Farbe): rem(4 − 4 + 5, 6) + 1 = rem(5, 6) + 1 = 5 + 1 = **6**
+
+Der Roboter startet auf Rot, also auf Farbe 0. Diese 0 setzen wir vor die Befehlsliste und betrachten dann alle aufeinanderfolgenden Paare `[from, to]`.
+
+## Lösung
+
+`color_index` ist eine Map von Farbbuchstabe zu Nummer. Gebaut wird sie aus dem String `"roygbv"`:
+
+* `String.graphemes/1` zerlegt einen String in einzelne Zeichen: `["r", "o", "y", ...]`.
+* `Enum.with_index/1` hängt an jedes Element seinen Index: `[{"r", 0}, {"o", 1}, ...]`. Das entspricht `enumerate()` in Python. Nur die Reihenfolge im Tupel ist umgekehrt: Python liefert `(0, "r")`, Elixir `{"r", 0}`.
+* `Map.new/1` macht aus der Liste von Tupeln eine Map: `%{"r" => 0, "o" => 1, ...}`. In Python wäre das `dict(...)`.
+
+```elixir
+color_index =
+  "roygbv"
+  |> String.graphemes()
+  |> Enum.with_index()
+  |> Map.new()
+```
+
+`parse` wandelt das Programm in eine Liste von Farbnummern um.
+
+**Whitespaces entfernen:** Der Input von Advent of Code endet mit einem Zeilenumbruch `"\n"`, und lange Inputs sind manchmal auf mehrere Zeilen verteilt. `String.graphemes/1` würde den Zeilenumbruch als eigenes Zeichen liefern. Für `"\n"` gibt es aber keinen Eintrag in `color_index`, und `Map.fetch!` würde abbrechen. `String.replace/3` mit dem regulären Ausdruck `~r/\s/` (beliebiges Whitespace-Zeichen) ersetzt deshalb vorher alle Leerzeichen, Tabs und Zeilenumbrüche durch nichts.
+
+**Farben durch ihre Nummer ersetzen:** `Enum.map/2` geht jedes Zeichen durch und schlägt mit `Map.fetch!(color_index, zeichen)` dessen Nummer in der Map nach. Das Ergebnis ist eine **Liste von Integern**, z. B. wird `"obbvb"` zu `[1, 4, 4, 5, 4]`.
+
+Für das Nachschlagen in einer Map gibt es drei Varianten, die sich nur darin unterscheiden, was bei einem fehlenden Schlüssel passiert:
+
+* `Map.fetch!(map, key)` liefert den Wert oder wirft einen `KeyError`, wie `d[key]` in Python.
+* `Map.get(map, key)` liefert den Wert oder `nil`, wie `d.get(key)` in Python.
+* `Map.fetch(map, key)` (ohne `!`) liefert `{:ok, wert}` oder `:error`. Das ist typisch für Elixir: Das Ergebnis ist ein Tupel, das man per Pattern Matching auswertet.
+
+Wir nehmen `fetch!`, weil ein unbekanntes Zeichen hier ein Fehler im Input oder im Parsing ist. Dann soll das Programm sofort abbrechen, statt still mit `nil` weiterzurechnen. Das `!` am Funktionsnamen ist in Elixir die Konvention für „wirft im Fehlerfall eine Exception“.
+
+`&Map.fetch!(color_index, &1)` ist die Capture-Syntax mit Platzhalter, die Kurzform von `fn char -> Map.fetch!(color_index, char) end`. `&1` steht für das erste Argument.
+
+```elixir
+parse = fn input ->
+  input
+  |> String.replace(~r/\s/, "")
+  |> String.graphemes()
+  |> Enum.map(&Map.fetch!(color_index, &1))
+end
+```
+
+`distance` berechnet die Strecke von Farbe `from` zu Farbe `to` (Formel siehe oben). `rem/2` ist der Rest der ganzzahligen Division. Anders als Pythons `%` liefert `rem` bei negativen Zahlen ein negatives Ergebnis, z. B. `rem(-1, 6) == -1`, in Python `-1 % 6 == 5`. Deshalb sorgt die Formel dafür, dass der Wert vor `rem` nie negativ ist.
+
+```elixir
+distance = fn from, to -> rem(to - from + 5, 6) + 1 end
+```
+
+`solve` setzt alles zusammen:
+
+1. `[0 | parse.(input)]` hängt die Startfarbe Rot (0) **vorne** an die Liste. `[kopf | rest]` ist die Elixir-Schreibweise für „Element vor eine Liste setzen“.
+
+2. `Enum.chunk_every(2, 1, :discard)` zerlegt die Liste mit einem gleitenden Fenster: Fenstergröße 2, Verschiebung 1. Aus `[0, 1, 4, 4]` wird `[[0, 1], [1, 4], [4, 4]]`. Das entspricht etwa `zip(xs, xs[1:])` in Python. Das `:discard` legt fest, was mit einem unvollständigen Rest am Ende passiert, nämlich verwerfen. Ohne `:discard` käme am Ende noch das einzelne `[4]` dazu, und das Pattern `[from, to]` im nächsten Schritt würde daran scheitern.
+
+3. `Enum.map` berechnet für jedes Paar die Distanz. Die Paare werden dabei per Pattern Matching in `from` und `to` zerlegt.
+
+4. `Enum.sum/1` addiert alles.
+
+```elixir
+solve = fn input ->
+  [0 | parse.(input)]
+  |> Enum.chunk_every(2, 1, :discard)
+  |> Enum.map(fn [from, to] -> distance.(from, to) end)
+  |> Enum.sum()
+end
+```
+
+## Teil 1
+
+Wir prüfen die Beispiele auf zwei Arten, weil beide einen anderen Zweck haben:
+
+* **Übersicht:** zeigt *alle* Beispiele mit tatsächlichem und erwartetem Ergebnis. Praktisch bei der Fehlersuche, weil man sieht, welche Beispiele stimmen und welche nicht.
+* **Strenge Prüfung:** bricht beim ersten Fehler ab. Bei „Evaluate all“ (Esc, `e a`) wird der echte Input dann gar nicht erst gerechnet.
+
+**Übersicht.** Eine `for`-Comprehension geht die Liste `examples` durch und zerlegt jedes Tupel per Pattern Matching in `program` und `expected`. Der Block zwischen `do` und `end` wird für jedes Element ausgeführt. Wie in jedem Elixir-Block ist der Wert des **letzten Ausdrucks** das Ergebnis, ein `return` gibt es in Elixir nicht. Die Comprehension sammelt diese Ergebnisse in einer Liste. In Python entspräche das `[(p, solve(p), e, ...) for p, e in examples]`.
+
+```elixir
+for {program, expected} <- examples do
+  result = solve.(program)
+  passed = (result == expected)
+  {program, result, expected, passed}
+end
+```
+
+**Strenge Prüfung.** `Enum.each/2` führt die Funktion für jedes Beispiel aus, ohne Ergebnisse zu sammeln. Der Pin-Operator `^` vergleicht mit dem Wert von `expected`, statt neu zu binden. Stimmt ein Beispiel nicht, bricht die Zelle mit einem `MatchError` ab.
+
+```elixir
+Enum.each(examples, fn {program, expected} ->
+  ^expected = solve.(program)
+end)
+```
+
+Und schließlich der echte Input:
+
+```elixir
+solve.(puzzle_input)
+```
+
+## Teil 2
+
+Jetzt wird das **Programm umsortiert**. Das Muster der Wegpunkte `roygbv…` bleibt gleich, die Buchstaben des Programms dürfen aber in eine andere Reihenfolge gebracht werden. Jeder Buchstabe wird dabei genau einmal verwendet. Gesucht ist die Reihenfolge, die nach der gierigen Regel entsteht: Bei jedem Schritt nimmt der Roboter von den noch übrigen Befehlen den, der ihn am weitesten bringt.
+
+Die Beispiele aus Teil 2, als Tupel `{programm, erwartete_distanz}`:
+
+```elixir
+examples_part2 = [
+  {"rybryb", 32},
+  {"vrvbvg", 33},
+  {"groovyyoyo", 55},
+  {"roygbvroygbvroygbv", 103}
+]
+```
+
+### Idee
+
+Man muss die gierige Regel nicht Schritt für Schritt simulieren. Sie läuft auf eine einfache **Sortierung** hinaus:
+
+1. Dieselbe Farbe wie die aktuelle bringt immer die maximale Distanz 6. Solange davon noch Befehle übrig sind, nimmt der Roboter sie, bis die Farbe **aufgebraucht** ist.
+2. Danach ist die beste Wahl die Farbe, die im Muster direkt **davor** liegt (Distanz 5), dann die davor (4) usw. Der Roboter springt also zur nächsten noch vorhandenen Farbe *rückwärts* im Muster und verbraucht dann wieder alle Befehle dieser Farbe.
+3. Weil er vom Start Rot aus immer rückwärts weiterzieht, ergibt sich die Reihenfolge: **alle `r`, dann alle `v`, `b`, `g`, `y`, `o`**. Fehlende Farben werden übersprungen.
+
+Beispiel: `vrvbvg` wird zu `rvvvbg`, `rybryb` zu `rrbbyy`.
+
+Das umsortierte Programm geben wir dann einfach in `solve` aus Teil 1.
+
+### Lösung
+
+Als Sortierschlüssel brauchen wir für jede Farbe ihre Position in der Reihenfolge `r, v, b, g, y, o`, also r → 0, v → 1, b → 2, g → 3, y → 4, o → 5. Aus der Farbnummer `c` aus `color_index` bekommt man diese Position mit `rem(6 - c, 6)`:
+
+* `r`: rem(6 − 0, 6) = 0
+* `v`: rem(6 − 5, 6) = 1
+* `o`: rem(6 − 1, 6) = 5
+
+`rearrange` macht aus einem Programm-String das umsortierte Programm, wieder als String:
+
+1. Whitespaces entfernen und in Zeichen zerlegen, wie in `parse`.
+2. `Enum.sort_by/2` sortiert die Zeichen nach dem berechneten Schlüssel. Die Funktion für den Schlüssel bekommt ein Zeichen und liefert eine Zahl, nach der sortiert wird. Das entspricht `sorted(xs, key=...)` in Python.
+3. `Enum.join/1` setzt die Liste von Zeichen wieder zu einem String zusammen, wie `"".join(...)` in Python.
+
+```elixir
+rearrange = fn input ->
+  input
+  |> String.replace(~r/\s/, "")
+  |> String.graphemes()
+  |> Enum.sort_by(fn char -> rem(6 - Map.fetch!(color_index, char), 6) end)
+  |> Enum.join()
+end
+```
+
+Kurzer Check gegen die beiden Umsortierungen, die in der Aufgabe stehen:
+
+```elixir
+{rearrange.("rybryb"), rearrange.("vrvbvg")}
+```
+
+Erwartet: `{"rrbbyy", "rvvvbg"}`.
+
+### Prüfung und Ergebnis
+
+Übersicht über alle Beispiele:
+
+```elixir
+for {program, expected} <- examples_part2 do
+  rearranged = rearrange.(program)
+  result = solve.(rearranged)
+  passed = (result == expected)
+  {program, rearranged, result, expected, passed}
+end
+```
+
+Strenge Prüfung:
+
+```elixir
+Enum.each(examples_part2, fn {program, expected} ->
+  ^expected = program |> rearrange.() |> solve.()
+end)
+```
+
+Und der echte Input:
+
+```elixir
+puzzle_input |> rearrange.() |> solve.()
+```
+
+<!-- livebook:{"offset":10835,"stamp":{"token":"XCP.kUwrw_Ss_AQk7TZHD11snmLFvmwHQSVTXlRfG-2MHboZqCGST6A6FGtB-j9ckjIYS_vMvUl6oGVRnZj364Qv5Avhq_B0zE4J3qxKNMcvRzZitGdvYEU","version":2}} -->
