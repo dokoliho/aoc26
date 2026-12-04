@@ -36,7 +36,7 @@ Gesucht ist die **Summe** über alle Barcodes, im Beispiel 3 + 2 + 5 + 4 + 1 + 1
 
 ## Beispiele
 
-Jeder Barcode einzeln mit seiner erwarteten Mindestzahl an Befehlen, als Liste von Tupeln `{barcode, erwartet}`:
+Jeder Barcode einzeln mit seiner erwarteten Mindestzahl an Befehlen, als Liste von Tupeln `{barcode, expected}`:
 
 ```elixir
 examples = [
@@ -129,12 +129,12 @@ Alle Funktionen sind anonyme Funktionen in Variablen, wie bisher: `name = fn par
 
 **Parameter:** `barcode`, ein String wie `"?rv"`
 
-**Rückgabe:** Liste von Tupeln `{zeichen, position}`, Positionen ab 0
+**Rückgabe:** Liste von Tupeln `{char, i}`, Positionen `i` ab 0
 
 **Schritte:**
 
 1. Den String mit `String.graphemes/1` in einzelne Zeichen zerlegen.
-2. Mit `Enum.with_index/1` an jedes Zeichen seine Position hängen, wie `enumerate()` in Python, aber in der Reihenfolge `{zeichen, index}`.
+2. Mit `Enum.with_index/1` an jedes Zeichen seine Position hängen, wie `enumerate()` in Python, aber in der Reihenfolge `{char, i}`.
 
 Beides lässt sich mit der Pipe `|>` verketten.
 
@@ -167,10 +167,10 @@ positions.("?rv")
 1. Mit `Enum.group_by/3` die Tupel nach dem Rest der Position gruppieren. Die Funktion bekommt drei Argumente:
 
    * die Liste, die aus der Pipe kommt,
-   * eine Funktion, die den **Schlüssel** berechnet: aus `{zeichen, i}` den Rest `rem(i, m)`,
-   * eine Funktion, die den **Wert** für die Gruppe liefert: aus `{zeichen, i}` nur das `zeichen`.
+   * eine Funktion, die den **Schlüssel** berechnet: aus `{char, i}` den Rest `rem(i, m)`,
+   * eine Funktion, die den **Wert** für die Gruppe liefert: aus `{char, i}` nur das `char`.
 
-   Das Ergebnis ist eine Map `%{rest => [zeichen, …]}`, wie ein `defaultdict(list)` in Python. Innerhalb jeder Gruppe bleibt die ursprüngliche Reihenfolge erhalten.
+   Das Ergebnis ist eine Map `%{remainder => [char, …]}`, wie ein `defaultdict(list)` in Python. Innerhalb jeder Gruppe bleibt die ursprüngliche Reihenfolge erhalten.
 
 2. Mit `Map.values/1` nur die Gruppen als Liste nehmen, wie `d.values()` in Python. Die Schlüssel brauchen wir für die Konfliktprüfung nicht.
 
@@ -206,6 +206,8 @@ indexed = positions.("o??v???y")
 1. Mit `Enum.reject/2` alle `"?"` entfernen. `reject` wirft alle Elemente hinaus, für die die Funktion `true` liefert. Es ist das Gegenstück zu `Enum.filter/2`, wie `[x for x in xs if x != "?"]` in Python.
 2. Mit `Enum.uniq/1` doppelte Buchstaben entfernen, ähnlich wie `set()` in Python.
 3. Prüfen, ob danach höchstens ein Element übrig ist. `length/1` liefert die Länge einer Liste, der Vergleich `<= 1` ergibt `true` oder `false`.
+
+Im Code steht der Vergleich direkt am Ende der Pipe: `|> length() <= 1`. Das funktioniert, weil `|>` stärker bindet als `<=`. Zuerst wird also die ganze Pipe bis `length()` ausgewertet, und erst das Ergebnis wird mit 1 verglichen. Wer das deutlicher haben möchte, kann die Pipe in Klammern setzen oder das Ergebnis erst einer Variablen zuweisen.
 
 ```elixir
 class_consistent = fn class ->
@@ -249,8 +251,10 @@ end
 indexed = positions.("o??v???y")
 
 for m <- 1..8, do: {m, period_fits.(indexed, m)}
-# erwartet: false für m = 1 bis 4, true ab m = 5
+# erwartet: true nur für m = 5, 6 und 8
 ```
+
+Bei `m = 7` gibt es einen Konflikt: Position 0 und Position 7 landen in derselben Klasse, und dort stehen `o` und `y`. Dass ein `m` passt, sagt also nichts über größere Werte. Deshalb sucht `min_instructions` aufsteigend und nimmt den ersten Treffer, statt etwa per Binärsuche vorzugehen.
 
 ### Schritt 5: Kleinste Befehlszahl für einen Barcode
 
@@ -322,7 +326,7 @@ Für die Antwort reicht die Zahl. Als Probe lässt sich aber auch der Automat se
 
 1. Mit `min_instructions` die Befehlszahl `m` bestimmen.
 2. Mit `positions` nummerieren und mit `Enum.group_by/3` wie in Schritt 2 gruppieren, aber **ohne** `Map.values`. Hier ist die Reihenfolge der Klassen wichtig, deshalb behalten wir die Map mit dem Rest als Schlüssel.
-3. Mit `Enum.map/2` über die Reste `0..(m - 1)` gehen und jeweils die Klasse aus der Map holen, mit `Map.fetch!/2` oder kurz `map[rest]`.
+3. Mit `Enum.map/2` über die Reste `0..(m - 1)` gehen und jeweils die Klasse aus der Map holen, mit `Map.fetch!/2` oder kurz `map[remainder]`.
 4. Pro Klasse den Befehl bestimmen: den ersten Buchstaben, der kein `"?"` ist, sonst eine beliebige Farbe. `Enum.find/3` erledigt beides in einem Schritt: Das zweite Argument ist ein Standardwert, der geliefert wird, wenn nichts gefunden wird, z. B. `"r"`.
 5. Mit `Enum.join/1` die Befehle zu einem String verbinden.
 
@@ -360,29 +364,31 @@ Für die Antwort reicht die Zahl. Als Probe lässt sich aber auch der Automat se
 **Schritte:**
 
 1. Beide Strings mit `String.graphemes/1` zerlegen und mit `Enum.zip/2` paarweise nebeneinanderlegen.
-2. Mit `Enum.all?/2` prüfen, ob für jedes Paar `{gedruckt, original}` gilt: Das Original ist `"?"` **oder** beide Zeichen sind gleich. Das logische Oder heißt in Elixir `or` bzw. `||`.
+2. Mit `Enum.all?/2` prüfen, ob für jedes Paar `{printed_char, original_char}` gilt: Das Original ist `"?"` **oder** beide Zeichen sind gleich. Das logische Oder heißt in Elixir `or` bzw. `||`.
 
 ```elixir
 
 ```
 
 ```elixir
-for {barcode, _expected} <- examples do
-  commands = instructions.(barcode)
-  printed = print.(commands, String.length(barcode))
-  {barcode, commands, printed, matches.(printed, barcode)}
-end
+# Auskommentiert, solange Schritt 7 noch nicht umgesetzt ist. Sonst bricht
+# „Evaluate all“ hier ab und rechnet Teil 1 und Teil 2 nicht mehr.
+# Zum Ausprobieren die Kommentarzeichen entfernen (Zeilen markieren, Cmd + /).
+#
+# for {barcode, _expected} <- examples do
+#   commands = instructions.(barcode)
+#   printed = print.(commands, String.length(barcode))
+#   {barcode, commands, printed, matches.(printed, barcode)}
+# end
 # erwartet: in der letzten Spalte überall true
 ```
 
 ## Teil 1
 
-Die folgenden Prüfzellen erwarten zwei Funktionen, die in der Lösung noch entstehen müssen:
+Die Prüfzellen benutzen die beiden Funktionen aus der Lösung:
 
 * `min_instructions`: bekommt **einen** Barcode und liefert die minimale Zahl an Befehlen
 * `solve`: bekommt den ganzen Input und liefert die Summe
-
-Bis es diese Funktionen gibt, brechen die Zellen mit einem Fehler ab. Das ist so gewollt.
 
 Übersicht über die einzelnen Barcodes:
 
@@ -459,6 +465,10 @@ expected_part2 = 16
 * Mit `String.split(input, "\n", trim: true)` in Zeilen zerlegen wie in `solve` und dann mit `Enum.join/1` ohne Trennzeichen wieder zusammensetzen, wie `"".join(...)` in Python.
 * Oder mit `String.replace/3` alle Zeilenumbrüche durch einen leeren String ersetzen. Der reguläre Ausdruck `~r/\s/` erfasst dabei alle Whitespace-Zeichen, also auch Leerzeichen oder `\r` bei Windows-Zeilenenden.
 
+Umgesetzt ist die zweite Variante, und zwar in der **Capture-Schreibweise**: `&String.replace(&1, ~r/\s/, "")`. Das `&` erzeugt eine anonyme Funktion, `&1` ist der Platz für ihr erstes Argument, die übrigen Argumente sind fest eingesetzt. Ausgeschrieben wäre das `fn input -> String.replace(input, ~r/\s/, "") end`.
+
+Das entspricht `functools.partial` in Python, ist aber flexibler: Die Lücke `&1` darf an **beliebiger** Stelle stehen, nicht nur am Anfang oder Ende. Das Ergebnis ist eine ganz normale anonyme Funktion, der Aufruf lautet `join_lines.(input)`. Automatisches Currying wie in Haskell gibt es dagegen nicht: `String.replace(~r/\s/, "")` mit fehlendem Argument ist ein Fehler, keine Funktion.
+
 ```elixir
 join_lines = &String.replace(&1, ~r/\s/, "")
 ```
@@ -515,4 +525,118 @@ Wenn die Rechnung spürbar dauert, ist das die Stelle zum Optimieren. Die meiste
 
 Erst messen, dann optimieren: Wenn die Laufzeit oben im Bereich von Sekunden liegt, lohnt sich der Umbau nicht.
 
-<!-- livebook:{"offset":17920,"stamp":{"token":"XCP.RKy8hVqvocC26kLt5kXG4AVaa7MH3c9h0bYBpRSIHfLGEuUy3m5TAlROA5t0goi5tt5MOHnoMTFy5fqyo78dPEV7qRDaY_yWWOQ2mvSVfEXBXVQiwEc","version":2}} -->
+### Optimierung: Fragezeichen weglassen
+
+Die Fragezeichen tragen nichts zur Konfliktprüfung bei. Sie passen zu jedem Buchstaben, und `class_consistent` wirft sie sowieso als Erstes hinaus. Trotzdem werden sie bisher für **jedes** geprüfte `m` nummeriert, in Klassen einsortiert und wieder aussortiert. Enthält der Barcode viele `?`, ist das ein großer Teil der Arbeit.
+
+Die Idee: Die `?` werden **einmal am Anfang** entfernt. Wichtig ist dabei, dass jeder feste Buchstabe seine **ursprüngliche Position** behält, denn die Klassen hängen ja von der Position ab. Wir nummerieren also zuerst und filtern dann, nicht umgekehrt.
+
+Eine Falle gibt es: Die Suche nach `m` muss weiterhin bis zur Länge des **ganzen** Barcodes laufen, nicht nur bis zur Zahl der festen Buchstaben. Bei `"??b?????"` gibt es nur einen festen Buchstaben, der Barcode ist aber 8 Zeichen lang.
+
+Die bisherigen Funktionen bleiben unverändert. Wir ergänzen schnellere Varianten, um die Ergebnisse und die Laufzeit vergleichen zu können.
+
+#### Schritt 10: Nur die festen Buchstaben nummerieren
+
+**Funktion:** `fixed_positions`
+
+**Parameter:** `barcode`, ein String
+
+**Rückgabe:** Liste von Tupeln `{char, i}`, aber nur für die Zeichen, die **kein** `"?"` sind. `i` ist die Position im ursprünglichen Barcode.
+
+**Schritte:**
+
+1. Mit `positions` aus Schritt 1 alle Zeichen nummerieren.
+2. Mit `Enum.reject/2` alle Tupel entfernen, deren Zeichen `"?"` ist. Die Funktion für `reject` bekommt ein Tupel `{char, i}`, am einfachsten per Pattern Matching zerlegt, z. B. `fn {char, _i} -> … end`.
+
+```elixir
+fixed_positions = fn barcode ->
+  barcode
+  |> positions.()
+  |> Enum.reject(fn {char, _i} -> char == "?" end)
+end
+```
+
+```elixir
+fixed_positions.("o??v???y")
+# erwartet: [{"o", 0}, {"v", 3}, {"y", 7}]
+```
+
+#### Schritt 11: Kleinste Befehlszahl, schnelle Variante
+
+**Funktion:** `min_instructions_fast`
+
+**Parameter:** `barcode`, ein String
+
+**Rückgabe:** die kleinste Befehlszahl `m`, wie bei `min_instructions`
+
+**Schritte:**
+
+1. Mit `fixed_positions` aus Schritt 10 die festen Buchstaben samt Position bestimmen.
+2. Die Länge `n` des **ganzen** Barcodes bestimmen, mit `String.length/1`. Achtung: `length` der gefilterten Liste wäre hier falsch, siehe die Falle oben.
+3. Wie in Schritt 5 mit `Enum.find/2` im Range `1..n` das erste `m` suchen, für das `period_fits` `true` liefert, jetzt mit den gefilterten Positionen.
+
+`period_fits` und `classes` funktionieren unverändert, weil sie nur mit den Positionen rechnen und nicht voraussetzen, dass die Liste lückenlos ist. Enthält ein Barcode nur `?`, ist die Liste leer. Dann gibt es keine Klassen, `Enum.all?` liefert für eine leere Liste `true`, und das Ergebnis ist richtigerweise 1.
+
+```elixir
+min_instructions_fast = fn barcode ->
+  indexed = fixed_positions.(barcode)
+
+  1..String.length(barcode)//1
+  |> Enum.find(fn m -> period_fits.(indexed, m) end)
+end
+```
+
+```elixir
+for {barcode, expected} <- examples, do: {barcode, min_instructions_fast.(barcode), expected}
+# erwartet: Ergebnis und erwarteter Wert jeweils gleich (3, 2, 5, 4, 1, 1)
+```
+
+#### Schritt 12: Teil 2 mit der schnellen Variante
+
+**Funktion:** `solve_part2_fast`
+
+**Parameter:** `input`, der ganze Input als String
+
+**Rückgabe:** die kleinste Befehlszahl für den zusammengesetzten Barcode
+
+**Schritte:** wie `solve_part2` aus Schritt 9, nur mit `min_instructions_fast` statt `min_instructions`.
+
+```elixir
+solve_part2_fast = fn input ->
+  input
+  |> join_lines.()
+  |> min_instructions_fast.()
+end
+```
+
+#### Vergleich
+
+Prüfung am Beispiel:
+
+```elixir
+^expected_part2 = solve_part2_fast.(example_input_part2)
+```
+
+Beide Varianten mit dem echten Input. Die Ergebnisse müssen übereinstimmen, die Laufzeiten zeigen den Gewinn:
+
+```elixir
+{micros_slow, result_slow} = :timer.tc(fn -> solve_part2.(puzzle_input) end)
+{micros_fast, result_fast} = :timer.tc(fn -> solve_part2_fast.(puzzle_input) end)
+
+IO.puts("bisher:  #{micros_slow / 1000} ms")
+IO.puts("schnell: #{micros_fast / 1000} ms")
+
+{result_slow, result_fast, result_slow == result_fast}
+```
+
+Wie viel es bringt, hängt davon ab, wie viele `?` der Input enthält. Das lässt sich direkt nachzählen: `String.graphemes/1` zerlegt den Barcode, `Enum.count/2` zählt die Zeichen, für die eine Funktion `true` liefert.
+
+```elixir
+barcode = join_lines.(puzzle_input)
+total = String.length(barcode)
+questions = barcode |> String.graphemes() |> Enum.count(fn char -> char == "?" end)
+
+IO.puts("#{questions} von #{total} Zeichen sind Fragezeichen (#{round(100 * questions / total)} %)")
+```
+
+<!-- livebook:{"offset":23930,"stamp":{"token":"XCP.d4MTzMfjXfaRm5JZO8t8OfXrQ17VtZVb99xwmqOuuz6siQUe5DD-6IcztkFvNsdT1d1BSmXCPtUrJk9mWJH0UbST8_ZKDYRKAJIyCRMMMenkkaKYUrM","version":2}} -->
