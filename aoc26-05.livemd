@@ -217,8 +217,11 @@ Den Code einer Zelle formatiert Livebook mit **Cmd + Shift + F**. Das klappt nur
 **`parse(text)`**: wandelt einen einzelnen Knopf um.
 
 * **Parameter:** `text`, ein Knopf mit eckigen Klammern, z. B. `"[*9]"`
+
 * **Rückgabe:** der Knopf als strukturierter Wert, z. B. `{:mul, 9}`
+
 * **Schritte:**
+
   1. Die eckigen Klammern entfernen. `String.slice(text, 1..-2//1)` nimmt alle Zeichen vom zweiten bis zum vorletzten, wie `text[1:-1]` in Python. Negative Indizes zählen von hinten, das `//1` legt die Schrittweite fest, sonst würde Elixir den Range wegen `1 > -2` rückwärts lesen.
   2. Das Ergebnis an die private Funktion `parse_inner` weitergeben.
 
@@ -444,6 +447,7 @@ end
 **`next_level(frontier, seen, buttons)`**: die neuen Zahlen der nächsten Ebene.
 
 * **Schritte:**
+
   1. Mit einer `for`-Comprehension mit zwei Generatoren alle Knöpfe auf alle Zahlen der `frontier` anwenden: `for value <- frontier, button <- buttons, …`. Die Option `into: MapSet.new()` sammelt das Ergebnis direkt in einer Menge statt in einer Liste, Duplikate fallen dabei weg.
   2. Mit `MapSet.difference/2` die schon bekannten Zahlen entfernen, wie `a - b` bei Mengen in Python.
 
@@ -568,14 +572,21 @@ Zwei Dinge ändern sich gegenüber Teil 1:
 
 Hier zahlt sich die Ebenen-Idee aus: Alle Tastenfolgen durchzuprobieren, wäre bei beliebig vielen Drücken unmöglich. Die BFS braucht dagegen höchstens 10.000 Zahlen mal Anzahl der Knöpfe Schritte.
 
-### Iterieren, bis die frontier leer ist
+### Wiederholen, bis die frontier leer ist: Rekursion
 
-`Enum.reduce` über einen festen Range kann nicht „bis eine Bedingung erfüllt ist“ laufen. Ohne Rekursion gibt es dafür zwei typische Werkzeuge:
+`Enum.reduce` über einen festen Range kann nicht „bis eine Bedingung erfüllt ist“ laufen. In Elixir schreibt man so eine Schleife üblicherweise als **Rekursion**: eine Funktion, die sich mit den neuen Werten selbst aufruft, bis eine Abbruchbedingung erfüllt ist.
 
-* `Enum.reduce_while/3` über einen unendlichen Zähler: Die Funktion liefert `{:cont, acc}` zum Weitermachen oder `{:halt, acc}` zum Abbrechen, wie eine `while`-Schleife mit `break`.
-* `Stream.iterate/2` plus `Enum.find/2`: `Stream.iterate(start, f)` erzeugt die **unendliche, lazy** Folge `start, f(start), f(f(start)), …`, ähnlich einem Generator in Python. Erst `Enum.find` zieht so viele Elemente heraus, bis eines die Bedingung erfüllt.
+Für die Suche sieht das in Worten so aus:
 
-Wir nehmen die zweite Variante, weil sie den Ablauf am klarsten beschreibt: „Erzeuge Ebene um Ebene, bis eine leer ist.“ Die Folge besteht aus den Zuständen `{seen, frontier}`.
+* Ist die `frontier` leer, sind wir fertig, das Ergebnis ist `seen`.
+* Sonst die nächste Ebene berechnen und die Funktion mit dem neuen `seen` und der neuen `frontier` **erneut aufrufen**.
+
+Zwei Bedenken, die man aus anderen Sprachen kennt, gelten in Elixir nicht:
+
+* **Kein Stack-Überlauf.** Ist der rekursive Aufruf das **Letzte**, was die Funktion tut, spricht man von **Endrekursion** (tail recursion). Die BEAM führt so einen Aufruf als Sprung aus, ohne den Stack wachsen zu lassen. Das ist so effizient wie eine Schleife. In Python wäre dagegen bei rund 1000 Aufrufen Schluss.
+* **Kein Zustand wird verändert.** Statt Variablen in einer Schleife zu überschreiben, ruft man die Funktion mit den neuen Werten auf. Das passt zum unveränderlichen Datenmodell von Elixir.
+
+Wichtig ist, dass jede Rekursion eine **Abbruchbedingung** hat, die auch sicher erreicht wird. Hier garantiert das die Vier-Stellen-Grenze (siehe „Warum die Suche endet“).
 
 Die Bausteine `Button` und `Microwave` bleiben unverändert. Neu ist ein Modul `FullSearch`, damit Teil 1 garantiert unberührt bleibt.
 
@@ -592,17 +603,16 @@ In Step-down-Reihenfolge:
 
 **`reachable(buttons, max)`**: Menge aller erreichbaren Zahlen.
 
+* **Schritte:** Startwerte festlegen, `seen` und `frontier` sind beide `MapSet.new([0])`, und damit die private Funktion `explore` aufrufen. `reachable` ist also nur der **Einstieg** in die Rekursion: Von außen braucht man keine Startwerte zu kennen.
+
+**`explore(seen, frontier, buttons, max)`** (privat): die eigentliche Rekursion.
+
+* **Rückgabe:** `seen`, sobald keine neuen Zahlen mehr dazukommen
 * **Schritte:**
-  1. Startzustand: das Paar `{seen, frontier}`, beide `MapSet.new([0])`.
-  2. Mit `Stream.iterate/2` aus dem Startzustand die Folge der Zustände erzeugen. Die Funktion für den nächsten Zustand ist `step` mit den festen Argumenten `buttons` und `max`, also z. B. `fn state -> step(state, buttons, max) end`.
-  3. Mit `Enum.find/2` den ersten Zustand suchen, dessen `frontier` leer ist. Die Bedingung bekommt einen Zustand und zerlegt ihn per Pattern Matching: `fn {_seen, frontier} -> … end`. Ob eine Menge leer ist, prüft `MapSet.size(frontier) == 0`.
-  4. Aus dem gefundenen Zustand per Pattern Matching `seen` herausholen.
+  1. **Abbruchbedingung:** Ist die `frontier` leer, `seen` zurückgeben. Ob eine Menge leer ist, prüft `MapSet.size(frontier) == 0`. Für die Fallunterscheidung im Rumpf eignet sich `if … do … else … end`.
+  2. **Rekursionsschritt:** Sonst mit `next_level` die neue `frontier` berechnen, mit `MapSet.union/2` das neue `seen` bilden und `explore` damit **als letzte Anweisung** erneut aufrufen. So ist es eine Endrekursion.
 
-**`step({seen, frontier}, buttons, max)`**: ein Schritt von einer Ebene zur nächsten.
-
-* **Parameter:** der aktuelle Zustand als Paar, direkt im Funktionskopf per Pattern Matching zerlegt, dazu `buttons` und `max`
-* **Rückgabe:** der neue Zustand `{neues_seen, neue_frontier}`
-* **Schritte:** wie im Rumpf der Reduce-Funktion in `Search.reachable`: mit `next_level` die neue `frontier` berechnen und mit `MapSet.union/2` zu `seen` hinzufügen.
+  Die Abbruchbedingung lässt sich hier nicht als eigene Funktionsklausel mit Muster schreiben: Eine leere Menge `MapSet` kann man im Funktionskopf nicht von einer nicht leeren unterscheiden, und `MapSet.size` darf nicht in einem Guard (`when`) stehen. Bei Listen ginge das dagegen sehr elegant mit zwei Klauseln für `[]` und `[kopf | rest]`. Das ist das typische Muster für Rekursion über Listen.
 
 **`next_level(frontier, seen, buttons, max)`**: die neuen Zahlen der nächsten Ebene, ohne Zahlen über `max`.
 
@@ -620,6 +630,17 @@ end
 
 `result = …` berechnet das Ergebnis einmal, `result <= max` lässt nur Ergebnisse durch, die auf die Anzeige passen. Danach wie bisher `MapSet.difference/2` mit `seen`.
 
+`next_level` ist öffentlich (`def`), damit man es in der Probezelle einzeln ausprobieren kann.
+
+#### Andere Möglichkeiten
+
+Ohne Rekursion gäbe es zwei weitere übliche Wege:
+
+* `Enum.reduce_while/3` über einen unendlichen Zähler: Die Funktion liefert `{:cont, acc}` zum Weitermachen oder `{:halt, acc}` zum Abbrechen, wie eine `while`-Schleife mit `break`.
+* `Stream.iterate/2` plus `Enum.find/2`: `Stream.iterate(start, f)` erzeugt die **unendliche, lazy** Folge `start, f(start), f(f(start)), …`, ähnlich einem Generator in Python. `Enum.find` zieht so viele Elemente heraus, bis eines die Bedingung erfüllt, hier den ersten Zustand `{seen, frontier}` mit leerer `frontier`.
+
+Beide funktionieren. Für „wiederholen, bis eine Bedingung erfüllt ist“ ist die Rekursion in Elixir aber am verbreitetsten und am direktesten.
+
 #### Code
 
 ```elixir
@@ -628,18 +649,27 @@ end
 
 #### Zum Ausprobieren
 
-Die Ebenen bis zum Ende, mit der Anzahl der Zahlen pro Ebene. `Stream.take_while/2` nimmt Elemente, solange die Bedingung gilt, hier also alle Zustände mit nicht leerer `frontier`. Das zeigt, wie die Suche wächst und ausläuft:
+Die ersten Ebenen einzeln, wie in Teil 1. Bis Ebene 2 gibt es noch keinen Unterschied, weil keine Zahl über 9999 kommt:
 
 ```elixir
 buttons = Button.parse_all(example_input)
 start = MapSet.new([0])
 
-{start, start}
-|> Stream.iterate(fn state -> FullSearch.step(state, buttons, 9999) end)
-|> Stream.take_while(fn {_seen, frontier} -> MapSet.size(frontier) > 0 end)
-|> Enum.map(fn {seen, frontier} -> {MapSet.size(frontier), MapSet.size(seen)} end)
-# erwartet: 16 Einträge {neu in dieser Ebene, insgesamt}, für die Ebenen 0 bis 15, der letzte mit 8040 insgesamt
+level_1 = FullSearch.next_level(start, start, buttons, 9999)
+level_2 = FullSearch.next_level(level_1, MapSet.union(start, level_1), buttons, 9999)
+
+IO.inspect({Enum.sort(level_1), Enum.sort(level_2)}, charlists: :as_lists)
+# erwartet: {[9], [4, 11, 81, 99]}
 ```
+
+Die Grenze greift bei `9999`: `[9]` ergäbe `99999`, `[*9]` ergäbe `89991` und `[oct]` ergäbe `23417`. Alle drei sind fünfstellig und fallen weg. Übrig bleiben `[/2]` (`4999`), `[bksp]` (`999`) und `[1->9]`, das `9999` unverändert lässt:
+
+```elixir
+FullSearch.next_level(MapSet.new([9999]), MapSet.new(), buttons, 9999) |> Enum.sort()
+# erwartet: [999, 4999, 9999]
+```
+
+Die Menge aller erreichbaren Zahlen:
 
 ```elixir
 seen = FullSearch.reachable(Button.parse_all(example_input), 9999)
@@ -660,3 +690,4 @@ Der echte Input, mit Laufzeitmessung:
 IO.puts("Laufzeit: #{micros / 1000} ms")
 result
 ```
+
