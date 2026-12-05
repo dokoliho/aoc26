@@ -357,10 +357,11 @@ Bei `Button` brauchten wir neben `parse` die private Funktion `parse_inner`, wei
 
 ```elixir
 defmodule Microwave do
-  
+  @moduledoc "Simuliert die Knöpfe der Mikrowelle: wendet einen Knopf auf die angezeigte Zahl an."
+
   @doc """
-  Wendet einen Knopf auf die angezeigte Zahl an.“
-  
+  Wendet einen Knopf auf die angezeigte Zahl an.
+
       iex> Microwave.press(3, {:append, "3"})
       33
 
@@ -491,6 +492,9 @@ defmodule Search do
   end
   
   
+  @doc """
+  Neue Zahlen der nächsten Ebene: alle Nachfolger der `frontier`, die noch nicht in `seen` sind.
+  """
   def next_level(frontier, seen, buttons) do
     successors = for value <- frontier, button <- buttons, into: MapSet.new() do
       Microwave.press(value, button)
@@ -605,7 +609,9 @@ In Step-down-Reihenfolge:
 
 * **Schritte:** Startwerte festlegen, `seen` und `frontier` sind beide `MapSet.new([0])`, und damit die private Funktion `explore` aufrufen. `reachable` ist also nur der **Einstieg** in die Rekursion: Von außen braucht man keine Startwerte zu kennen.
 
-**`explore(seen, frontier, buttons, max)`** (privat): die eigentliche Rekursion.
+**`explore(frontier, seen, buttons, max)`** (privat): die eigentliche Rekursion.
+
+* **Parameter:** dieselben wie bei `next_level`, in derselben Reihenfolge. Zuerst kommt, womit als Nächstes gearbeitet wird (`frontier`), danach das bisher Gesammelte (`seen`). Weil beide Parameter `MapSet`s sind, würde der Compiler eine Verwechslung nicht bemerken, die Suche lieferte still falsche Ergebnisse. Eine einheitliche Reihenfolge in allen Funktionen beugt dem vor.
 
 * **Rückgabe:** `seen`, sobald keine neuen Zahlen mehr dazukommen
 
@@ -639,7 +645,7 @@ end
 Ohne Rekursion gäbe es zwei weitere übliche Wege:
 
 * `Enum.reduce_while/3` über einen unendlichen Zähler: Die Funktion liefert `{:cont, acc}` zum Weitermachen oder `{:halt, acc}` zum Abbrechen, wie eine `while`-Schleife mit `break`.
-* `Stream.iterate/2` plus `Enum.find/2`: `Stream.iterate(start, f)` erzeugt die **unendliche, lazy** Folge `start, f(start), f(f(start)), …`, ähnlich einem Generator in Python. `Enum.find` zieht so viele Elemente heraus, bis eines die Bedingung erfüllt, hier den ersten Zustand `{seen, frontier}` mit leerer `frontier`.
+* `Stream.iterate/2` plus `Enum.find/2`: `Stream.iterate(start, f)` erzeugt die **unendliche, lazy** Folge `start, f(start), f(f(start)), …`, ähnlich einem Generator in Python. `Enum.find` zieht so viele Elemente heraus, bis eines die Bedingung erfüllt, hier den ersten Zustand `{frontier, seen}` mit leerer `frontier`.
 
 Beide funktionieren. Für „wiederholen, bis eine Bedingung erfüllt ist“ ist die Rekursion in Elixir aber am verbreitetsten und am direktesten.
 
@@ -647,6 +653,17 @@ Beide funktionieren. Für „wiederholen, bis eine Bedingung erfüllt ist“ ist
 
 ```elixir
 defmodule FullSearch do
+  @moduledoc """
+  Breitensuche über alle Zahlen, die mit beliebig vielen Knopfdrücken erreichbar sind.
+  Die Anzeige zeigt höchstens `max` (Standard: 9999); Knopfdrücke darüber bewirken nichts.
+  """
+
+  @doc """
+  Summe aller Zahlen, die mit beliebig vielen Knopfdrücken erreichbar sind.
+
+      iex> FullSearch.solve("[9] [*9] [/2] [1->9] [oct] [bksp]")
+      35332647
+  """
   def solve(input, max \\ 9999) do
     input
     |> Button.parse_all()
@@ -654,11 +671,18 @@ defmodule FullSearch do
     |> Enum.sum()
   end
 
+  @doc """
+  Menge aller Zahlen bis `max`, die von 0 aus erreichbar sind.
+
+      iex> FullSearch.reachable([{:append, "9"}, :bksp], 9999) |> Enum.sort()
+      [0, 9, 99, 999, 9999]
+  """
   def reachable(buttons, max) do
     start = MapSet.new([0])
     explore(start, start, buttons, max)
   end
 
+  # Rekursion: Ebene für Ebene, bis keine neuen Zahlen mehr dazukommen
   defp explore(frontier, seen, buttons, max) do
     if MapSet.size(frontier) == 0 do
       seen
@@ -669,6 +693,13 @@ defmodule FullSearch do
     end
   end
 
+  @doc """
+  Neue Zahlen der nächsten Ebene: alle Nachfolger der `frontier` bis `max`,
+  die noch nicht in `seen` sind.
+
+      iex> FullSearch.next_level(MapSet.new([9999]), MapSet.new(), [{:append, "9"}, :bksp], 9999)
+      MapSet.new([999])
+  """
   def next_level(frontier, seen, buttons, max) do
     successors =
       for value <- frontier,
@@ -728,4 +759,3 @@ IO.puts("Laufzeit: #{micros / 1000} ms")
 result
 ```
 
-<!-- livebook:{"offset":33431,"stamp":{"token":"XCP.2_vawysra4a9Qx19ZJpY_muu3RDw6QGA4MyC8rSfeju7TVC5fMTD4q2Ui7qf1Q6t-7GiAaRTbSKq0nJMkpknqcKz5SypeWFhXTOEwV5BGcg2B66LQd8","version":2}} -->
