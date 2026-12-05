@@ -331,7 +331,16 @@ Für die Antwort reicht die Zahl. Als Probe lässt sich aber auch der Automat se
 5. Mit `Enum.join/1` die Befehle zu einem String verbinden.
 
 ```elixir
+instructions = fn barcode ->
+  m = min_instructions.(barcode)
 
+  barcode
+  |> positions.()
+  |> Enum.group_by(fn {_char, i} -> rem(i, m) end, fn {char, _i} -> char end)
+
+  
+  
+end
 ```
 
 **Funktion:** `print`
@@ -639,4 +648,4 @@ questions = barcode |> String.graphemes() |> Enum.count(fn char -> char == "?" e
 IO.puts("#{questions} von #{total} Zeichen sind Fragezeichen (#{round(100 * questions / total)} %)")
 ```
 
-<!-- livebook:{"offset":23930,"stamp":{"token":"XCP.d4MTzMfjXfaRm5JZO8t8OfXrQ17VtZVb99xwmqOuuz6siQUe5DD-6IcztkFvNsdT1d1BSmXCPtUrJk9mWJH0UbST8_ZKDYRKAJIyCRMMMenkkaKYUrM","version":2}} -->
+<!-- livebook:{"offset":24109,"stamp":{"token":"XCP.NSpcoRqkw25Ci-BdbhNDqanx5OCmQKCfdir_QBH4MLvThN2tYaTl1FgB8-eMk4C2W-k6Lhj7tDAYlvyer3MCvdGZMvPN6IpJIVH_m0J_XVVuXfmIpH0","version":2}} -->
