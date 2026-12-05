@@ -608,7 +608,9 @@ In Step-down-Reihenfolge:
 **`explore(seen, frontier, buttons, max)`** (privat): die eigentliche Rekursion.
 
 * **Rückgabe:** `seen`, sobald keine neuen Zahlen mehr dazukommen
+
 * **Schritte:**
+
   1. **Abbruchbedingung:** Ist die `frontier` leer, `seen` zurückgeben. Ob eine Menge leer ist, prüft `MapSet.size(frontier) == 0`. Für die Fallunterscheidung im Rumpf eignet sich `if … do … else … end`.
   2. **Rekursionsschritt:** Sonst mit `next_level` die neue `frontier` berechnen, mit `MapSet.union/2` das neue `seen` bilden und `explore` damit **als letzte Anweisung** erneut aufrufen. So ist es eine Endrekursion.
 
@@ -644,7 +646,42 @@ Beide funktionieren. Für „wiederholen, bis eine Bedingung erfüllt ist“ ist
 #### Code
 
 ```elixir
+defmodule FullSearch do
+  def solve(input, max \\ 9999) do
+    input
+    |> Button.parse_all()
+    |> reachable(max)
+    |> Enum.sum()
+  end
 
+  def reachable(buttons, max) do
+    start = MapSet.new([0])
+    explore(start, start, buttons, max)
+  end
+
+  defp explore(frontier, seen, buttons, max) do
+    if MapSet.size(frontier) == 0 do
+      seen
+    else
+      new_frontier = next_level(frontier, seen, buttons, max)
+      new_seen = MapSet.union(seen, new_frontier)
+      explore(new_frontier, new_seen, buttons, max)
+    end
+  end
+
+  def next_level(frontier, seen, buttons, max) do
+    successors =
+      for value <- frontier,
+          button <- buttons,
+          result = Microwave.press(value, button),
+          result <= max,
+          into: MapSet.new() do
+        result
+      end
+
+    MapSet.difference(successors, seen)
+  end
+end
 ```
 
 #### Zum Ausprobieren
@@ -691,3 +728,4 @@ IO.puts("Laufzeit: #{micros / 1000} ms")
 result
 ```
 
+<!-- livebook:{"offset":33431,"stamp":{"token":"XCP.2_vawysra4a9Qx19ZJpY_muu3RDw6QGA4MyC8rSfeju7TVC5fMTD4q2Ui7qf1Q6t-7GiAaRTbSKq0nJMkpknqcKz5SypeWFhXTOEwV5BGcg2B66LQd8","version":2}} -->
