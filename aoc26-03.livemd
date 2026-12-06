@@ -371,4 +371,4 @@ IO.puts("Laufzeit: #{micros / 1000} ms")
 result
 ```
 
-<!-- livebook:{"offset":16597,"stamp":{"token":"XCP.kghNKBeivFX6ywxbXGfBdVkFt04CXuOSjVDQ6KMy-3iE9DaNltzZZd1_IgidRkBYlXbVhIGIPUTVzL2y78jZznpWPaUQ_ojNKjeWZGsSx4Z669ZNNZM","version":2}} -->
+<!-- livebook:{"offset":16597,"stamp":{"token":"XCP.uN9A0swnmYMt-1BzX9SAftc9M2BgrE5bC9-zNfOQ6rxjCJxxPElgJ64XZ190a_Qlu39TTABkNl0VWRTELpeKItBRXsxG7-5MSZLDWhps02hGdngE38k","version":2}} -->

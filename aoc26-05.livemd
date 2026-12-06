@@ -759,3 +759,4 @@ IO.puts("Laufzeit: #{micros / 1000} ms")
 result
 ```
 
+<!-- livebook:{"offset":34910,"stamp":{"token":"XCP.6zMUQN4XpiN8ANZT1_ryMR5gS4LtsCDei5GtvWYY0P9gs86ioShWQu1EbFPt3K2YHqSu7Is6fOPwICN_YGo6_fC1epWh8eS1IgGCRLJEK0OYEmUx_cI","version":2}} -->

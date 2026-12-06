@@ -1,0 +1,641 @@
+# AoC 2026 - Tag 6
+
+```elixir
+Mix.install([
+  {:kino_aoc, "~> 0.1.7"}
+])
+```
+
+## Input
+
+Eine Smart Cell, die den persönlichen Input in die Variable `puzzle_input` einliest. Der Session-Cookie kommt aus dem Livebook-Secret `AOC_SESSION`.
+
+<!-- livebook:{"attrs":"eyJhc3NpZ25fdG8iOiJwdXp6bGVfaW5wdXQiLCJkYXkiOiI2Iiwic2Vzc2lvbl9zZWNyZXQiOiJBT0NfU0VTU0lPTiIsInllYXIiOiIyMDI2In0","chunks":null,"kind":"Elixir.KinoAOC.HelperCell","livebook_object":"smart_cell"} -->
+
+```elixir
+{:ok, puzzle_input} =
+  KinoAOC.download_puzzle("2026", "6", System.fetch_env!("LB_AOC_SESSION"))
+```
+
+Wie groß ist das Gitter? Jede Zeile beschreibt ein Licht, aber nicht jedes Licht hat eine eigene Zeile (im Beispiel fehlen 2 und 4). Die Zeilenzahl ist deshalb nur eine untere Schranke, die genaue Zahl der Lichter liefert erst der Graph weiter unten.
+
+```elixir
+puzzle_input |> String.split("\n", trim: true) |> length()
+```
+
+## Aufgabe
+
+Die Lichter eines Flugfelds bilden ein quadratisches n×n-Gitter. Jedes Licht ist mit seinen **direkten** Nachbarn oben, unten, links und rechts verbunden. Das Gitter ist aber „verknotet“: Gegeben ist nur eine Liste von Verbindungen, keine Positionen.
+
+Jede Zeile hat die Form `id-nachbar,nachbar,…`, z. B. `5-7,6,2`. Verbindungen gelten in **beide Richtungen**, und keine Zeile muss alle Nachbarn eines Lichts nennen. Im Beispiel nennt die 7 nur die 8, ihre Verbindung zur 5 steht bei der 5.
+
+Gesucht ist die ID des Lichts **genau in der Mitte** des Gitters.
+
+Entwirrt sieht das Beispiel so aus:
+
+```
+4--9--2
+|  |  |
+1--6--5
+|  |  |
+3--8--7
+```
+
+## Beispiele
+
+Das Beispiel aus der Aufgabe, dazu zwei selbst erzeugte, größere Gitter (5×5 und 7×7) mit zufällig vergebenen IDs. Bei ihnen steht jede Verbindung nur bei **einem** der beiden Lichter, wie im echten Input. Die Mitten sind bekannt, weil die Gitter aus Koordinaten erzeugt wurden.
+
+```elixir
+example_input = """
+7-8
+6-9,8
+1-4,6
+5-7,6,2
+9-2,4
+3-1
+8-3
+"""
+
+example_5x5 = """
+61-74,10
+6-10,41
+41-42
+39-3,26
+26-57
+63-45,26,42
+70-20,61
+52-39,57
+10-20,45
+60-72,70,74
+45-41
+72-58
+68-66,61,6
+25-58,13
+66-74
+29-13,52,20
+24-72,25,29,70
+57-20,45
+35-13,3,52
+"""
+
+example_7x7 = """
+79-5
+11-104
+66-27
+81-66,101
+34-22,50
+56-76
+3-57,8
+27-80,101
+73-47,141
+48-73,85
+8-99
+37-130,113
+7-34,81
+117-92,66,7
+41-47,104
+57-136
+128-54
+5-22,50
+145-69,56,128
+54-4,99,3
+61-135,11
+85-141
+141-11
+114-109,128,4
+95-144,130,113
+99-85
+69-79,50,114
+23-8,85
+47-76,95
+28-50,7,94,145
+74-37
+75-92,22
+46-128,56,48,99
+144-101
+76-144,48
+104-73
+113-41
+98-109,4,136
+135-23,141
+80-74,130
+94-81,144,56
+109-79
+92-34
+4-57
+101-130
+"""
+
+examples = [
+  {example_input, 6},
+  {example_5x5, 20},
+  {example_7x7, 56}
+]
+```
+
+## Idee
+
+### Rand und Mitte
+
+In einem Gitter verrät die Zahl der Nachbarn die Lage eines Lichts:
+
+* **Ecken** haben 2 Nachbarn,
+* **Randlichter** 3,
+* **innere Lichter** 4.
+
+Alle Lichter mit **weniger als 4** Nachbarn bilden also den Rand. Die Mitte ist das Licht, das **am weitesten vom Rand entfernt** ist. Bei einem n×n-Gitter mit ungeradem n gibt es genau eines.
+
+Der Abstand zum Rand lässt sich lokal beschreiben: Randlichter haben Abstand 0, jedes andere Licht hat 1 + den kleinsten Abstand unter seinen Nachbarn. Er breitet sich wie eine **Welle** von außen nach innen aus.
+
+### Ein Aktor pro Licht
+
+Wir lösen die Aufgabe **verteilt**: Jedes Licht ist ein eigener Elixir-Prozess, ein **Aktor**, der nur seine Nachbarn kennt und mit ihnen ausschließlich über **Nachrichten** kommuniziert. Es gibt keinen Koordinator, der die Berechnung steuert.
+
+Elixir-Prozesse sind extrem leichtgewichtig: Ein Prozess braucht wenige KB, Tausende sind kein Problem. Sie teilen keinen Speicher, sondern schicken sich Nachrichten mit `send(pid, nachricht)` und empfangen sie mit `receive`.
+
+### Runden ohne Koordinator: lokaler Synchronisierer
+
+Damit die Welle sauber Ebene für Ebene nach innen läuft, arbeiten die Lichter in **Runden**. Ohne zentralen Takt gilt eine lokale Regel:
+
+> Ein Licht beginnt Runde r+1, sobald es von **allen aktiven Nachbarn** deren Nachricht für Runde r hat.
+
+Benachbarte Lichter sind dadurch höchstens eine Runde auseinander. Deshalb trägt jede Rundennachricht ihre **Rundennummer**. In der verteilten Algorithmik heißt dieses Verfahren **α-Synchronizer** (Awerbuch).
+
+**Warum überhaupt Runden?** Ein Licht im Abstand d hat Nachbarn mit Abstand d−1, d und d+1. Richtig ist nur der Wert vom Nachbarn mit d−1. Ohne Takt könnte zufällig zuerst ein „final d“ von einem gleich weit entfernten Nachbarn ankommen, und das Licht würde sich fälschlich d+1 geben.
+
+### Final werden und aussteigen
+
+* **Randlichter** kennen ihren Wert 0 von Anfang an. Sie werden sofort **final**, melden das ihren Nachbarn und steigen aus.
+* Ein inneres Licht wird in der Runde final, in der es zum ersten Mal die final-Meldung eines Nachbarn bekommt: Sein Wert ist dann der kleinste gemeldete Wert + 1. Dank des Rundentakts ist dieser erste Wert schon der richtige.
+* Ein Nachbar, der final gemeldet hat, ist nicht mehr **aktiv**: Auf seine Rundennachrichten wird nicht mehr gewartet.
+
+### Die Mitte erkennt sich selbst
+
+Wird ein Licht final, schaut es, an wen es melden muss:
+
+* **Gibt es noch aktive Nachbarn**, bekommen sie `{:final, id, wert}`.
+* **Gibt es keine aktiven Nachbarn mehr**, ist dieses Licht die **Mitte**: Alle seine Nachbarn sind schon in einer früheren Runde final geworden, also echt näher am Rand. Bei allen anderen Lichtern gibt es mindestens einen Nachbarn mit gleichem oder größerem Abstand, der im selben Moment noch aktiv ist. Die Mitte meldet `{:center, id}` an den Startprozess.
+
+Danach beendet sich jedes Licht. Niemand muss auf irgendwen warten.
+
+### Eine Garantie, auf die wir uns verlassen
+
+Nachrichten **zwischen zwei Prozessen** kommen in der Reihenfolge an, in der sie gesendet wurden. Ein Nachbar schickt in jeder Runde zuerst seine Rundennachricht und erst danach gegebenenfalls `final`. Holt ein Licht pro Nachbar jeweils die **älteste passende** Nachricht ab, verarbeitet es die Rundennachricht in Runde r und die final-Meldung erst in Runde r+1. Dadurch werden alle Lichter mit Abstand d exakt in Runde d final, und die Mitte sieht beim Entscheiden wirklich keinen aktiven Nachbarn mehr. Das Protokoll wurde vorab in Python mit zufälliger Zustellreihenfolge an 400 Gittern simuliert.
+
+### Aufwand
+
+Eine sequenzielle Breitensuche vom Rand aus wäre O(n²), also linear in der Zahl der Lichter. Der Synchronisierer braucht dagegen etwa ⅔ · n³ Nachrichten, weil aktive Lichter in **jeder** Runde senden. Bei 45×45 sind das rund 60.000 Nachrichten, für die BEAM eine Kleinigkeit. Der Aktor-Ansatz ist hier also nicht der schnellste, sondern der lehrreichste.
+
+## Lösung
+
+Drei Module, von unten nach oben, je eines pro Zelle. Innerhalb der Module gilt Step-down: öffentliche Funktionen oben, private darunter.
+
+1. `Grid`: Input einlesen und den Graphen aufbauen
+2. `Light`: ein Licht als Prozess
+3. `Airfield`: Lichter starten, verbinden und auf die Mitte warten
+
+### Prozesse in Elixir
+
+#### Prozess starten
+
+`spawn(fn -> … end)` startet einen neuen Prozess, der die übergebene Funktion ausführt, und liefert sofort seine **PID** (Prozess-ID) zurück. Ist die Funktion zu Ende, endet der Prozess. `self()` liefert die eigene PID, z. B. die der Livebook-Zelle.
+
+#### Nachrichten senden
+
+`send(pid, nachricht)` legt eine Nachricht in das **Postfach** des Prozesses und kehrt sofort zurück. Nachrichten sind beliebige Werte, üblich sind Tupel mit einem Atom vorn, z. B. `{:final, 5, 2}`. Eine Nachricht an einen Prozess, der schon beendet ist, geht kommentarlos verloren.
+
+#### Nachrichten empfangen
+
+```
+receive do
+  {:round, ^from, ^round} -> :active
+  {:final, ^from, value} -> {:final, value}
+after
+  5000 -> :timeout
+end
+```
+
+* `receive` geht das Postfach **von der ältesten Nachricht an** durch und nimmt die erste, die zu einem der Muster passt. Alle anderen bleiben liegen. Man nennt das **selektives Empfangen**.
+* Gibt es keine passende Nachricht, **wartet** der Prozess, bis eine kommt.
+* Der Pin-Operator `^` vergleicht mit dem Wert einer vorhandenen Variablen, statt neu zu binden. `{:round, ^from, ^round}` passt also nur auf die Rundennachricht dieses einen Nachbarn für genau diese Runde.
+* `after` setzt optional ein Zeitlimit in Millisekunden.
+
+#### Schleifen in Prozessen
+
+Ein Prozess, der mehrere Runden durchläuft, ist eine **rekursive Funktion**: Am Ende jeder Runde ruft sie sich mit dem neuen Zustand selbst auf. Wie an Tag 5 ist das eine **Endrekursion** ohne Stack-Wachstum.
+
+### Nachrichten im Überblick
+
+* `{:neighbors, pids, starter}`: vom Startprozess an jedes Licht. `pids` ist eine Map Nachbar-ID → PID, `starter` die PID des Startprozesses.
+* `{:round, from, round}`: Rundennachricht von Licht `from` für Runde `round`.
+* `{:final, from, value}`: Licht `from` ist final mit Wert `value` und steigt aus.
+* `{:center, id}`: Die Mitte meldet sich beim Startprozess.
+* `{:final, id, value, round}`: optional an den Beobachter, für die Visualisierung.
+
+### Schritt 1: Modul `Grid`
+
+#### Funktionen
+
+**`parse(input)`**: baut den Graphen auf.
+
+* **Parameter:** `input`, der ganze Input als String
+* **Rückgabe:** eine Map von Licht-ID (Integer) zur Menge ihrer Nachbar-IDs, z. B. `%{5 => MapSet.new([2, 6, 7]), …}`. Die Verbindungen stehen in **beiden** Richtungen.
+* **Schritte:**
+  1. Mit `String.split(input, "\n", trim: true)` in Zeilen zerlegen.
+  2. Jede Zeile mit der privaten Funktion `parse_line` in ein Tupel `{id, [nachbar, …]}` umwandeln.
+  3. Mit `Enum.reduce/3` alle Verbindungen in eine anfangs leere Map `%{}` eintragen: für jedes Paar `a`–`b` einmal `b` bei `a` und einmal `a` bei `b`. Die private Funktion `connect` erledigt das.
+
+**`parse_line(line)`** (privat): zerlegt eine Zeile wie `"5-7,6,2"`.
+
+* **Rückgabe:** `{5, [7, 6, 2]}`
+* **Schritte:** Mit `String.split(line, "-")` in ID und Nachbarliste trennen, das Ergebnis direkt per Pattern Matching zerlegen: `[id, rest] = String.split(line, "-")`. Die Nachbarliste mit `String.split(rest, ",")` zerlegen, alles mit `String.to_integer/1` umwandeln.
+
+**`connect(graph, a, b)`** (privat): trägt eine Verbindung in beide Richtungen ein.
+
+* **Rückgabe:** der erweiterte Graph
+* **Schritte:** Zweimal `Map.update/4`: `Map.update(graph, a, MapSet.new([b]), &MapSet.put(&1, b))` fügt `b` zur Nachbarmenge von `a` hinzu. Gibt es `a` noch nicht, wird `MapSet.new([b])` als Startwert eingetragen. Das ist das Gegenstück zu `defaultdict(set)` in Python. Danach dasselbe mit vertauschten Rollen.
+
+**Beispiele (optional als Doctests):**
+
+```
+iex> Grid.parse("1-2\n3-2") |> Map.get(2) |> Enum.sort()
+[1, 3]
+```
+
+#### Code
+
+```elixir
+defmodule Grid do
+  @moduledoc """
+  Liest die Anleitung ein und baut daraus den Graphen der Lichter auf.
+  """
+
+  @doc """
+  Baut aus dem Input den Graphen: eine Map von Licht-ID zur Menge ihrer Nachbarn.
+  Jede Verbindung wird in beide Richtungen eingetragen, auch wenn sie im Input
+  nur bei einem der beiden Lichter steht.
+
+      iex> Grid.parse("1-2,3")
+      %{1 => MapSet.new([2, 3]), 2 => MapSet.new([1]), 3 => MapSet.new([1])}
+
+      iex> Grid.parse("1-2\\n3-2") |> Map.get(2) |> Enum.sort()
+      [1, 3]
+  """
+  def parse(input) do
+    entries =
+      input
+      |> String.split("\n", trim: true)
+      |> Enum.map(&parse_line/1)
+
+    Enum.reduce(entries, %{}, fn {id, neighbors}, graph ->
+      Enum.reduce(neighbors, graph, fn neighbor, graph ->
+        connect(graph, id, neighbor)
+      end)
+    end)
+  end
+
+  # Zerlegt eine Zeile wie "5-7,6,2" in {5, [7, 6, 2]}.
+  defp parse_line(line) do
+    [id, rest] = String.split(line, "-")
+
+    neighbors =
+      rest
+      |> String.split(",")
+      |> Enum.map(&String.to_integer/1)
+
+    {String.to_integer(id), neighbors}
+  end
+
+  # Trägt die Verbindung a–b in beide Richtungen ein und liefert den neuen Graphen.
+  defp connect(graph, a, b) do
+    graph
+    |> Map.update(a, MapSet.new([b]), &MapSet.put(&1, b))
+    |> Map.update(b, MapSet.new([a]), &MapSet.put(&1, a))
+  end
+end
+```
+
+#### Zum Ausprobieren
+
+Grad aller Lichter im Beispiel. Erwartet: die 6 mit 4 Nachbarn, die Ecken 4, 2, 3, 7 mit je 2, die übrigen mit 3. `Map.new/2` baut aus dem Graphen eine neue Map, hier von ID zu Anzahl der Nachbarn.
+
+```elixir
+example_input
+|> Grid.parse()
+|> Map.new(fn {id, neighbors} -> {id, MapSet.size(neighbors)} end)
+# erwartet: %{1 => 3, 2 => 2, 3 => 2, 4 => 2, 5 => 3, 6 => 4, 7 => 2, 8 => 3, 9 => 3}
+```
+
+Die tatsächliche Größe des echten Gitters: Zahl der Lichter und n. Erwartet wird etwa 2025 Lichter, also n = 45.
+
+```elixir
+lights = puzzle_input |> Grid.parse() |> map_size()
+{lights, :math.sqrt(lights)}
+```
+
+### Schritt 2: Modul `Light`
+
+Ein Licht durchläuft drei Phasen: **Start** (warten auf die Nachbarn), **Runden** (bis es final wird) und **Finalisieren** (melden und beenden).
+
+#### Funktionen
+
+**`start(id, observer \\ nil)`**: startet den Prozess eines Lichts.
+
+* **Parameter:** `id`, die ID des Lichts, und `observer`, optional die PID eines Beobachters für die Visualisierung, standardmäßig `nil`
+* **Rückgabe:** die PID des neuen Prozesses
+* **Schritte:** Mit `spawn/1` einen Prozess starten, der die private Funktion `init(id, observer)` ausführt.
+
+**`init(id, observer)`** (privat): die Startphase im neuen Prozess.
+
+* **Schritte:**
+  1. Mit `receive` auf die Nachricht `{:neighbors, pids, starter}` warten. Erst jetzt kennt das Licht seine Nachbarn. Die Prozesse werden in zwei Phasen gestartet, weil die PIDs der Nachbarn erst existieren, wenn alle Prozesse laufen.
+  2. Den Zustand zusammenstellen. Am einfachsten als Map mit den Schlüsseln `id`, `active` (die Map Nachbar-ID → PID aus der Nachricht), `starter` und `observer`.
+  3. **Randlicht** (weniger als 4 Nachbarn, `map_size(pids) < 4`): sofort `finalize(state, 0, 0)` aufrufen, mit Wert 0 in Runde 0.
+  4. **Inneres Licht:** mit `run_round(state, 1)` die erste Runde beginnen.
+
+**`run_round(state, round)`** (privat): eine Runde, rekursiv bis zum Finalwerden.
+
+* **Schritte:**
+  1. An alle aktiven Nachbarn `{:round, id, round}` senden. `Enum.each/2` über die Werte der Map `active` (die PIDs) mit `send`.
+  2. Von **jedem** aktiven Nachbarn eine Antwort einsammeln, mit der privaten Funktion `await` (siehe unten). Ergebnis ist pro Nachbar entweder `:active` oder `{:final, value}`. Mit `Enum.map/2` über die Nachbar-IDs entsteht eine Liste von Paaren `{neighbor_id, antwort}`.
+  3. Die final-Meldungen herausfiltern. Die IDs dieser Nachbarn mit `Map.drop/2` aus `active` entfernen: Sie sind ausgestiegen.
+  4. **Gab es final-Meldungen**, ist das Licht jetzt selbst final, mit dem kleinsten gemeldeten Wert + 1: `finalize(neuer_state, wert, round)`.
+  5. **Sonst** mit dem verkleinerten `active` und `round + 1` rekursiv weitermachen: `run_round(neuer_state, round + 1)`.
+
+**`await(neighbor_id, round)`** (privat): wartet auf die Antwort eines bestimmten Nachbarn.
+
+* **Rückgabe:** `:active` bei einer Rundennachricht, `{:final, value}` bei einer final-Meldung
+* **Schritte:** ein `receive` mit zwei Mustern, beide mit `^neighbor_id`, das erste zusätzlich mit `^round` (siehe „Nachrichten empfangen“ oben). Weil `receive` die älteste passende Nachricht nimmt und ein Nachbar seine Rundennachricht stets vor `final` schickt, wird `final` erst in der Runde danach verarbeitet. Genau darauf beruht die Korrektheit.
+
+**`finalize(state, value, round)`** (privat): melden und beenden.
+
+* **Schritte:**
+  1. Ist ein Beobachter gesetzt (nicht `nil`), ihm `{:final, id, value, round}` schicken.
+  2. Sind noch Nachbarn aktiv, jedem `{:final, id, value}` schicken.
+  3. Sonst ist dieses Licht die Mitte: `{:center, id}` an den `starter` schicken.
+  4. Danach nichts mehr tun: Die Funktion endet, und damit auch der Prozess.
+
+Für die Fallunterscheidungen in 1. und 2./3. eignet sich `if`. Ob noch Nachbarn aktiv sind, prüft `map_size(active) > 0`.
+
+#### Code
+
+```elixir
+defmodule Light do
+  @moduledoc """
+  Ein Licht des Gitters als eigener Prozess (Aktor).
+
+  Jedes Licht kennt nur seine Nachbarn und kommuniziert mit ihnen ausschließlich
+  über Nachrichten. Ein lokaler Synchronisierer sorgt für Runden ohne Koordinator:
+  Ein Licht beginnt die nächste Runde, sobald es von allen aktiven Nachbarn deren
+  Nachricht für die aktuelle Runde hat.
+
+  Nachrichten:
+
+    * `{:neighbors, pids, starter}`: vom Startprozess, Liste der Nachbar-PIDs
+    * `{:round, from, round}`: Rundennachricht eines Nachbarn
+    * `{:final, from, value}`: Ein Nachbar ist final und steigt aus.
+    * `{:center, id}`: an den Startprozess, wenn dieses Licht die Mitte ist
+    * `{:final, id, value, round}`: optional an den Beobachter
+  """
+
+  @doc """
+  Startet den Prozess eines Lichts und liefert seine PID.
+
+  Der Prozess wartet zuerst auf `{:neighbors, pids, starter}`. Ein Licht ohne
+  Nachbarn (1×1-Gitter) ist zugleich Rand und Mitte und meldet sich sofort:
+
+      iex> pid = Light.start(42)
+      iex> send(pid, {:neighbors, [], self()})
+      iex> receive do msg -> msg after 1000 -> :timeout end
+      {:center, 42}
+  """
+  def start(id, observer \\ nil) do
+    spawn(fn -> init(id, observer) end)
+  end
+
+  # Startphase: auf die Nachbarn warten, dann Randlicht oder erste Runde.
+  defp init(id, observer) do
+    receive do
+      {:neighbors, pids, starter} ->
+        state = %{id: id, active: pids, starter: starter, observer: observer}
+
+        if length(pids) < 4 do
+          # Randlicht: sofort final mit Wert 0
+          finalize(state, 0, 0)
+        else
+          # inneres Licht: erste Runde beginnen
+          run_round(state, 1)
+        end
+    end
+  end
+
+  # Eine Runde: senden, von allen aktiven Nachbarn einsammeln, dann
+  # final werden oder (endrekursiv) die nächste Runde beginnen.
+  defp run_round(state, round) do
+    # Rundennachricht an alle Nachbarn
+    Enum.each(state.active, fn neighbor -> send(neighbor, {:round, self(), round}) end)
+
+    # Nachrichten von allen Nachbarn einsammeln
+    answers =
+      Enum.map(state.active, fn neighbor -> {neighbor, await(neighbor, round)} end)
+
+    remaining = for {neighbor, :active} <- answers, do: neighbor
+    finished = for {_neighbor, {:final, value}} <- answers, do: value
+    new_state = %{state | active: remaining}
+
+    if finished != [] do
+      # then/2 reicht den Pipe-Inhalt an eine Funktion weiter, bei der er nicht
+      # an erster Stelle steht. Kürzer wäre:
+      # finalize(new_state, Enum.min(finished) + 1, round)
+      finished
+      |> Enum.min()
+      |> then(fn smallest -> finalize(new_state, smallest + 1, round) end)
+    else
+      run_round(new_state, round + 1)
+    end
+  end
+
+  # Wartet auf die Antwort eines bestimmten Nachbarn für diese Runde.
+  # receive nimmt die älteste passende Nachricht; weil ein Nachbar seine
+  # Rundennachricht stets vor :final schickt, wird :final erst in der
+  # folgenden Runde verarbeitet.
+  defp await(neighbor, round) do
+    receive do
+      {:round, ^neighbor, ^round} -> :active
+      {:final, ^neighbor, value} -> {:final, value}
+    end
+  end
+
+  # Final werden: Beobachter informieren, dann an die aktiven Nachbarn melden
+  # oder, falls keiner mehr aktiv ist, als Mitte an den Startprozess.
+  # Danach endet die Funktion und damit der Prozess.
+  defp finalize(state, value, round) do
+    if state.observer do
+      send(state.observer, {:final, state.id, value, round})
+    end
+
+    if state.active != [] do
+      Enum.each(state.active, fn neighbor -> send(neighbor, {:final, self(), value}) end)
+    else
+      send(state.starter, {:center, state.id})
+    end
+  end
+end
+```
+
+#### Zum Ausprobieren
+
+Ein winziges Gitter von Hand: das einzelne Licht eines 1×1-Gitters. Es hat keine Nachbarn, ist also Randlicht **und** Mitte zugleich und muss sich sofort melden. Das `receive` holt die nächste Nachricht aus dem Postfach der Zelle, egal welche.
+
+```elixir
+pid = Light.start(42)
+send(pid, {:neighbors, [], self()})
+
+receive do
+  message -> message
+after
+  1000 -> :timeout
+end
+# erwartet: {:center, 42}
+```
+
+### Schritt 3: Modul `Airfield`
+
+#### Funktionen
+
+**`center(input, observer \\ nil)`**: findet die Mitte.
+
+* **Parameter:** `input`, der ganze Input, und `observer`, optional die PID eines Beobachters
+* **Rückgabe:** die ID der Mitte
+* **Schritte:**
+  1. Mit `Grid.parse/1` den Graphen aufbauen.
+  2. **Phase 1:** Für jedes Licht mit `Light.start(id, observer)` einen Prozess starten. Ergebnis ist eine Map ID → PID, z. B. mit `Map.new/2`.
+  3. **Phase 2:** Jedem Licht seine Nachbarn schicken: `{:neighbors, nachbar_pids, self()}`. `nachbar_pids` ist eine Map Nachbar-ID → PID, gebildet aus der Nachbarmenge des Lichts und der PID-Map, z. B. mit `Map.take(pids, MapSet.to_list(neighbors))`. `self()` ist hier die PID des aufrufenden Prozesses, also der Livebook-Zelle.
+  4. Mit `receive` auf `{:center, id}` warten und `id` zurückgeben. Mit einem `after`-Zweig als Absicherung, z. B. `after 10_000 -> raise "keine Mitte gefunden"`, falls sich niemand meldet, etwa bei einem Gitter mit geradem n.
+
+Der aufrufende Prozess ist **Auftraggeber**, kein Koordinator: Er startet und verbindet die Lichter und nimmt am Ende die Antwort entgegen. In die Berechnung greift er nicht ein.
+
+**Beispiele (optional als Doctests):**
+
+```
+iex> Airfield.center("7-8\n6-9,8\n1-4,6\n5-7,6,2\n9-2,4\n3-1\n8-3")
+6
+```
+
+#### Code
+
+```elixir
+defmodule Airfield do
+  @moduledoc """
+  Startet die Lichter, verbindet sie und wartet auf die Meldung der Mitte.
+
+  Der aufrufende Prozess ist Auftraggeber, kein Koordinator: Er startet die
+  Lichter, schickt ihnen ihre Nachbarn und nimmt am Ende die Antwort entgegen.
+  In die Berechnung selbst greift er nicht ein.
+  """
+
+  @doc """
+  Liefert die ID des Lichts in der Mitte des Gitters.
+
+  Mit `observer` lässt sich optional die PID eines Beobachters angeben, der von
+  jedem Licht beim Finalwerden `{:final, id, value, round}` bekommt.
+
+      iex> Airfield.center("7-8\\n6-9,8\\n1-4,6\\n5-7,6,2\\n9-2,4\\n3-1\\n8-3")
+      6
+  """
+  def center(input, observer \\ nil) do
+    graph = Grid.parse(input)
+
+    # Phase 1: alle Lichter starten, Map ID -> PID
+    pids = Map.new(graph, fn {id, _neighbors} -> {id, Light.start(id, observer)} end)
+
+    # Phase 2: jedem Licht die PIDs seiner Nachbarn schicken
+    Enum.each(graph, fn {id, neighbors} ->
+      neighbor_pids = Enum.map(neighbors, fn neighbor -> pids[neighbor] end)
+      send(pids[id], {:neighbors, neighbor_pids, self()})
+    end)
+
+    # auf die Meldung der Mitte warten
+    receive do
+      {:center, id} -> id
+    after
+      10_000 -> raise "keine Mitte gefunden"
+    end
+  end
+end
+```
+
+## Teil 1
+
+Prüfung an allen Beispielen:
+
+```elixir
+for {input, expected} <- examples do
+  result = Airfield.center(input)
+  passed = (result == expected)
+  {result, expected, passed}
+end
+# erwartet: in der letzten Spalte überall true
+```
+
+```elixir
+Enum.each(examples, fn {input, expected} ->
+  ^expected = Airfield.center(input)
+end)
+```
+
+Der echte Input, mit Laufzeitmessung:
+
+```elixir
+{micros, result} = :timer.tc(fn -> Airfield.center(puzzle_input) end)
+IO.puts("Laufzeit: #{micros / 1000} ms")
+result
+```
+
+## Teil 1: Visualisierung
+
+Die Welle von außen nach innen lässt sich sichtbar machen, ohne die Berechnung zu verändern: Ein **Beobachter** bekommt von jedem Licht beim Finalwerden eine Meldung `{:final, id, value, round}`. Er greift nicht ein, er sammelt nur.
+
+Am einfachsten ist die Livebook-Zelle selbst der Beobachter: `Airfield.center(input, self())`. Danach liegen alle Meldungen im Postfach der Zelle.
+
+### Meldungen einsammeln
+
+**Schritte:**
+
+1. `Airfield.center(input, self())` aufrufen.
+2. Die Zahl der Lichter bestimmen, mit `Grid.parse/1` und `map_size/1`.
+3. Genau so viele Meldungen mit `receive` abholen, z. B. mit `Enum.map(1..n, fn _ -> receive do … end end)`. Das Muster `{:final, id, value, round}` hat **vier** Elemente und unterscheidet sich dadurch von den Rundennachrichten. Ergebnis ist eine Liste von Tupeln `{id, value, round}`.
+
+Warum genau `n` Meldungen abholen und nicht einfach „bis die Mitte gemeldet hat“? Nachrichten **verschiedener** Absender kommen in keiner garantierten Reihenfolge an. Wenn `{:center, id}` eintrifft, können Meldungen anderer Lichter noch unterwegs sein.
+
+```elixir
+
+```
+
+### Diagramm
+
+Für das Diagramm brauchst du das Paket **`kino_vega_lite`**: in der Setup-Zelle ganz oben über „+ Add package“ hinzufügen und die Setup-Zelle neu auswerten. Danach steht unter „+ Smart“ eine Smart Cell **„Chart“** zur Verfügung, mit der man Diagramme per Mausklick zusammenstellt. Sie erzeugt den VegaLite-Code, den man sich anschauen und anpassen kann.
+
+**Daten vorbereiten:**
+
+1. Mit `Enum.frequencies_by/2` zählen, wie viele Lichter in welcher Runde final wurden: Schlüssel ist die Runde. Bei 45×45 sollten es von außen nach innen 176, 168, 160, … bis 8 und zuletzt 1 sein.
+2. Daraus eine Liste von Maps für das Diagramm bauen, z. B. `[%{round: 0, final: 176}, %{round: 1, final: 168}, …]`.
+3. Optional die noch aktiven Lichter pro Runde ergänzen: Gesamtzahl minus bisher final gewordene. Dafür eignet sich `Enum.scan/3`, das laufende Summen bildet, wie `itertools.accumulate` in Python.
+
+**Diagramm:** In der Chart-Smart-Cell die Datenliste auswählen, als Typ „bar“, x-Achse `round`, y-Achse `final`.
+
+```elixir
+
+```
+
+Die Animation der Welle im **Gitter** folgt in Teil 2, sobald wir Koordinaten haben.
+
+## Teil 2
+
+Kommt, sobald Teil 1 gelöst ist.
+
+```elixir
+
+```
+
+<!-- livebook:{"offset":25401,"stamp":{"token":"XCP.f_cbArg7nfaNl0b1vJX4YkcEK1v6hOL26UmVwhuNFmkaON9XMzlgctFOBt4DsONfBDtBsKFtepWQ7PXNL8Vc6zJxIXivraSSEZwVO9X_SfhF7zY9RvI","version":2}} -->
