@@ -1,0 +1,347 @@
+# AoC 2026 - Tag 7
+
+```elixir
+Mix.install([
+  {:kino_aoc, "~> 0.1.7"}
+])
+```
+
+## Input
+
+Eine Smart Cell, die den persönlichen Input in die Variable `puzzle_input` einliest. Der Session-Cookie kommt aus dem Livebook-Secret `AOC_SESSION`.
+
+<!-- livebook:{"attrs":"eyJhc3NpZ25fdG8iOiJwdXp6bGVfaW5wdXQiLCJkYXkiOiI3Iiwic2Vzc2lvbl9zZWNyZXQiOiJBT0NfU0VTU0lPTiIsInllYXIiOiIyMDI2In0","chunks":null,"kind":"Elixir.KinoAOC.HelperCell","livebook_object":"smart_cell"} -->
+
+```elixir
+{:ok, puzzle_input} =
+  KinoAOC.download_puzzle("2026", "7", System.fetch_env!("LB_AOC_SESSION"))
+```
+
+## Aufgabe
+
+Gesucht ist die Position der Schaufel `SHOVEL`. Der Input beschreibt Orte in der Ebene, jeder mit einem Namen aus Großbuchstaben, auf drei Arten:
+
+* `X is at 123,456`: X liegt bei `(123, 456)`.
+* `Y is -2,+8 from X`: Y liegt um `(−2, +8)` verschoben gegenüber X.
+* `Z is between X and Y`: Z liegt genau in der Mitte zwischen X und Y.
+
+Viele Zeilen haben mit der Schaufel nichts zu tun. Manche verweisen sogar auf Orte, die nirgends definiert sind, im Beispiel `G is +0,-0 from H`.
+
+## Beispiel
+
+```elixir
+example_input = """
+A is at 10606,13707
+B is +17,-161 from A
+C is -91,+60 from D
+E is at 10379,13888
+G is +0,-0 from H
+SHOVEL is between F and C
+F is at 9960,13817
+D is between E and B
+"""
+
+expected_part1 = {10185, 13797}
+```
+
+Der Lösungsweg im Beispiel: SHOVEL braucht F und C. C braucht D. D braucht E und B. B braucht A. Also: B = (10623, 13546), D = (10501, 13717), C = (10410, 13777), SHOVEL = (10185, 13797).
+
+## Idee
+
+### Ein Abhängigkeitsgraph statt eines Gleichungssystems
+
+Jeder Ort hängt von **höchstens zwei** anderen ab:
+
+* `is at`: von keinem, er ist sofort bekannt
+* `from`: von einem
+* `between`: von zweien
+
+Solange es keine Zyklen gibt, lässt sich jeder Ort **direkt aus seinen Abhängigkeiten ausrechnen**. Gelöst werden muss nichts. Ein Gleichungssystem über alle Orte wäre sogar unbrauchbar: Weil H nirgends definiert ist, wäre es unterbestimmt.
+
+### Rekursiv, von SHOVEL aus
+
+Wir rechnen **bedarfsgetrieben**: `locate("SHOVEL")` schaut nach, wie SHOVEL beschrieben ist, ruft sich für die Abhängigkeiten selbst auf und rechnet dann. Orte, die SHOVEL nicht braucht, wie G und H, werden nie angefasst.
+
+### Memoisierung
+
+Hängen mehrere Orte vom selben Ort ab, würde dieser ohne weitere Vorkehrung **mehrfach** berechnet. Im schlimmsten Fall wächst der Aufwand exponentiell: Liegt jeder Ort `Lk` zwischen `L(k−1)` und `L(k−1)`, verdoppelt sich die Zahl der Aufrufe mit jeder Stufe.
+
+Dagegen hilft **Memoisierung**: Bereits berechnete Orte werden in einer Map gemerkt und beim nächsten Mal nur nachgeschlagen. In Python würde man dafür `functools.cache` nehmen oder ein Dictionary, das man nebenbei füllt.
+
+In Elixir geht das nicht „nebenbei“, weil die Map unveränderlich ist. Stattdessen wird sie durch die Rekursion **mitgereicht**:
+
+* `locate(name, instructions, memo)` bekommt die bisherige Memo-Map,
+* und liefert ein **Paar** zurück: `{koordinaten, neues_memo}`.
+
+Wer `locate` zweimal hintereinander aufruft, etwa für die beiden Orte bei `between`, muss das Memo aus dem ersten Aufruf an den zweiten weitergeben. Sonst geht das Gemerkte aus dem ersten Aufruf verloren. Dieses Muster, Zustand als zusätzlichen Parameter hinein und als Teil des Ergebnisses wieder heraus, ist in funktionalen Sprachen allgegenwärtig. Es ist dasselbe Prinzip wie der Zustand der Licht-Prozesse an Tag 6, nur ohne Prozess.
+
+### Worauf man achten sollte
+
+* **Ungerade Summen bei `between`:** Im Beispiel geht die Halbierung immer glatt auf. Ob das beim echten Input auch so ist, sollte man prüfen, z. B. mit einem `raise`, falls `rem(summe, 2) != 0`. Sonst würde `div` stillschweigend abrunden.
+* **Zyklen:** Hängt A von B ab und B von A, läuft die Rekursion endlos. Für Teil 1 erwarten wir keine.
+
+## Lösung
+
+Diesmal genügt **ein** Modul `Shovel`. Die Zelle gibt die Hüllen mit Parametern vor, die Doctests sind zunächst rot. Grün werden sie von unten nach oben: `parse`, dann `locate`, dann `solve`.
+
+### Funktionen
+
+In Step-down-Reihenfolge:
+
+**`solve(input, target \\ "SHOVEL")`**: Koordinaten des Orts `target`.
+
+* **Rückgabe:** `{x, y}`
+* **Schritte:** Mit `parse` die Anweisungen einlesen, mit `locate` und leerem Memo `%{}` den Ort bestimmen. Vom Ergebnispaar nur die Koordinaten zurückgeben, z. B. per Pattern Matching: `{position, _memo} = locate(…)`.
+
+**`parse(input)`**: liest alle Anweisungen ein.
+
+* **Rückgabe:** Map von Ortsname zur Anweisung, als Tupel mit Atom vorn:
+  * `{:at, {x, y}}`
+  * `{:offset, {dx, dy}, ref}`
+  * `{:between, ref_a, ref_b}`
+* **Schritte:** In Zeilen zerlegen und jede mit `parse_line` in ein Paar `{name, anweisung}` umwandeln. Daraus mit `Map.new/1` die Map bauen.
+
+**`parse_line(line)`** (privat): eine Zeile.
+
+* **Schritte:** Mit `String.split/1` an Leerzeichen zerlegen. Die drei Zeilenarten unterscheiden sich dann schon an der **Form der Liste**, und `case` mit Pattern Matching auf Listen erledigt den Rest:
+
+  * `[name, "is", "at", coords]`
+  * `[name, "is", offset, "from", ref]`
+  * `[name, "is", "between", a, "and", b]`
+
+  Die drei Muster haben unterschiedlich viele Elemente (4, 5 und 6) und können sich deshalb nie gegenseitig abfangen. Ihre Reihenfolge ist hier also egal. Allgemein gilt aber: Muster mit festen Wörtern sind spezieller und gehören vor allgemeinere.
+
+* Koordinaten wie `"123,456"` oder `"-2,+8"` mit der privaten Funktion `parse_pair` in ein Tupel umwandeln: `String.split(text, ",")`, dann `String.to_integer/1` auf beide Teile. `String.to_integer` versteht auch ein Vorzeichen, `"+8"` wird zu `8`.
+
+**`locate(name, instructions, memo)`**: Koordinaten eines Orts, mit Memoisierung.
+
+* **Parameter:** der Ortsname, die Map aus `parse` und die bisherige Memo-Map
+
+* **Rückgabe:** `{{x, y}, neues_memo}`
+
+* **Schritte:**
+
+  1. Steht `name` schon im Memo, sofort `{memo[name], memo}` zurückgeben. Prüfen geht mit `Map.fetch(memo, name)`, das `{:ok, wert}` oder `:error` liefert, und einem `case` darauf.
+  2. Sonst die Anweisung aus `instructions` holen und mit `case` unterscheiden:
+     * `{:at, position}`: Die Position ist direkt bekannt, das Memo bleibt gleich.
+     * `{:offset, {dx, dy}, ref}`: erst `locate(ref, …)` aufrufen, das liefert `{{x, y}, memo}`, dann verschieben.
+     * `{:between, a, b}`: erst `locate(a, …)`, dann `locate(b, …)` **mit dem Memo aus dem ersten Aufruf**, dann die Mitte mit `div(xa + xb, 2)` usw.
+  3. Das Ergebnis mit `Map.put/3` ins Memo eintragen und das Paar `{position, memo}` zurückgeben.
+
+  Da Schritt 2 jeweils ein Paar `{position, memo}` liefert, bietet sich an, das `case` diesem Paar zuzuweisen und danach Schritt 3 einmal für alle Fälle zu erledigen.
+
+### Code
+
+```elixir
+defmodule Shovel do
+  @moduledoc """
+  Findet die Schaufel: Orte rekursiv aus ihren Abhängigkeiten berechnen,
+  mit Memoisierung über eine durchgereichte Map.
+  """
+
+  @doc """
+  Koordinaten des Orts `target`, standardmäßig der Schaufel.
+
+      iex> Shovel.solve("A is at 10,20\\nB is -2,+8 from A\\nSHOVEL is between A and B")
+      {9, 24}
+  """
+  def solve(input, target \\ "SHOVEL") do
+    instructions = parse(input)
+    {position, _memo} = locate(target, instructions, %{})
+    position
+  end
+  
+  @doc """
+  Liest alle Anweisungen ein: Map von Ortsname zur Anweisung.
+
+      iex> Shovel.parse("A is at 10,20\\nB is -2,+8 from A\\nC is between A and B")
+      %{
+        "A" => {:at, {10, 20}},
+        "B" => {:offset, {-2, 8}, "A"},
+        "C" => {:between, "A", "B"}
+      }
+  """
+  def parse(input) do
+    input
+    |> String.split("\n", trim: true)
+    |> Enum.map(&parse_line/1)
+    |> Map.new() 
+  end
+
+  @doc """
+  Koordinaten des Orts `name` und das erweiterte Memo.
+
+  Das Memo enthält danach genau die Orte, die für `name` gebraucht wurden.
+
+      iex> instructions = Shovel.parse("A is at 10,20\\nB is -2,+8 from A\\nC is between A and B\\nG is +0,-0 from H")
+      iex> Shovel.locate("C", instructions, %{})
+      {{9, 24}, %{"A" => {10, 20}, "B" => {8, 28}, "C" => {9, 24}}}
+  """
+  def locate(name, instructions, memo) do
+    case Map.fetch(memo, name) do
+      {:ok, position} ->
+        {position, memo}
+
+      :error ->
+        {position, memo} =
+        case instructions[name] do
+          {:at, position} ->
+            {position, memo}
+
+          {:offset, {dx, dy}, ref} ->
+            {{x, y}, memo} = locate(ref, instructions, memo)
+            {{x + dx, y + dy}, memo}
+
+          {:between, a, b} ->
+            {{xa, ya}, memo} = locate(a, instructions, memo)
+            {{xb, yb}, memo} = locate(b, instructions, memo)
+            {{div(xa + xb, 2), div(ya + yb, 2)}, memo}
+        end
+
+        {position, Map.put(memo, name, position)}
+    end
+  end
+  
+
+  # Zerlegt eine Zeile in {name, anweisung}.
+  defp parse_line(line) do
+    case String.split(line) do
+      [name, "is", "at", coords] -> {name, {:at, parse_pair(coords)}}
+      [name, "is", offset, "from", ref] -> {name, {:offset, parse_pair(offset), ref}}
+      [name, "is", "between", a, "and", b] -> {name, {:between, a, b}}
+    end
+  end
+
+  # Wandelt "123,456" oder "-2,+8" in {123, 456} bzw. {-2, 8} um.
+  defp parse_pair(text) do
+    text
+    |> String.split(",")
+    |> Enum.map(&String.to_integer/1)
+    |> List.to_tuple()
+  end
+end
+```
+
+Beim Auswerten der Hülle warnt der Compiler, dass die privaten Funktionen nicht benutzt werden und dass Parameter unbenutzt sind. Die Warnungen verschwinden, sobald die Funktionen gefüllt sind.
+
+### Zum Ausprobieren
+
+Welche Orte braucht die Schaufel im Beispiel? Das Memo nach der Berechnung zeigt es: G und H dürfen nicht darin vorkommen.
+
+```elixir
+instructions = Shovel.parse(example_input)
+{position, memo} = Shovel.locate("SHOVEL", instructions, %{})
+{position, memo |> Map.keys() |> Enum.sort()}
+# erwartet: {{10185, 13797}, ["A", "B", "C", "D", "E", "F", "SHOVEL"]}
+```
+
+Wozu das Memo gut ist: Eine Kette, in der jeder Ort zwischen dem vorigen und dem vorigen liegt. Ohne Memo bräuchte `L40` rund 2⁴⁰ Aufrufe, also mehr als eine Billion. Mit Memo sind es 41. Die Namen hier sind keine reinen Großbuchstaben, das stört `parse` aber nicht.
+
+```elixir
+chain =
+  ["L0 is at 4,8" | for(k <- 1..40, do: "L#{k} is between L#{k - 1} and L#{k - 1}")]
+  |> Enum.join("\n")
+
+{micros, {position, memo}} =
+  :timer.tc(fn -> Shovel.locate("L40", Shovel.parse(chain), %{}) end)
+
+{position, map_size(memo), micros}
+# erwartet: {{4, 8}, 41, …} nach wenigen Mikrosekunden
+```
+
+## Teil 1
+
+```elixir
+^expected_part1 = Shovel.solve(example_input)
+```
+
+Der echte Input, mit Laufzeitmessung. Gesucht ist die Ausgabe im Format `x,y`:
+
+```elixir
+{micros, {x, y}} = :timer.tc(fn -> Shovel.solve(puzzle_input) end)
+IO.puts("Laufzeit: #{micros / 1000} ms")
+"#{x},#{y}"
+```
+
+## Optional: Memo in einem Agent
+
+Statt die Memo-Map durch die Rekursion mitzureichen, kann sie auch in einem eigenen Prozess liegen. Das einfachste OTP-Bauteil dafür ist ein **Agent**: ein Prozess, der nichts anderes tut, als einen Zustand zu halten. Intern ist er ein kleiner GenServer.
+
+* `{:ok, pid} = Agent.start_link(fn -> %{} end)` startet den Agent mit einer leeren Map als Zustand.
+* `Agent.get(pid, fn map -> map[name] end)` liest: Die Funktion läuft im Agent und bekommt den Zustand, ihr Ergebnis kommt zurück.
+* `Agent.update(pid, fn map -> Map.put(map, name, position) end)` ändert: Das Ergebnis der Funktion ist der neue Zustand.
+* `Agent.stop(pid)` beendet den Agent.
+
+`start_link` verknüpft den Agent mit dem aufrufenden Prozess: Stürzt einer ab, endet auch der andere. Das ist das „Link“-Konzept von OTP, die Grundlage für Supervisor.
+
+### Funktionen
+
+**`solve(input, target \\ "SHOVEL")`**: wie in `Shovel`, aber mit Agent.
+
+* **Schritte:** Anweisungen mit `Shovel.parse/1` einlesen, Agent mit leerer Map starten, `locate` aufrufen, Agent beenden, Position zurückgeben.
+
+**`locate(name, instructions, memo)`**: wie in `Shovel`, aber `memo` ist jetzt die **PID** des Agents.
+
+* **Rückgabe:** nur noch die Position `{x, y}`, kein Paar mehr
+* **Schritte:** Mit `Agent.get` nachschlagen. Ist der Ort unbekannt, mit `case` auf die Anweisung rechnen wie bisher, dabei `locate` für die Abhängigkeiten aufrufen, dann mit `Agent.update` eintragen. Bei `between` muss nichts mehr weitergereicht werden: Beide Aufrufe benutzen denselben Agent.
+
+### Vergleich
+
+* **Mitgereichte Map:** Jeder Datenfluss ist im Code sichtbar, die Funktion hat keine Nebenwirkungen und ist leicht zu testen. Dafür ist die Signatur umständlicher.
+* **Agent:** Einfachere Signaturen, aber der Zustand ist **versteckt**: `locate` hängt von etwas ab, das man den Parametern nicht ansieht. Jeder Zugriff ist eine Nachricht zwischen Prozessen und damit langsamer als ein Map-Zugriff. Und man muss den Agent starten und wieder beenden.
+
+Zustand gehört in einen Prozess, wenn ihn **mehrere** Prozesse teilen oder wenn er **lange** lebt. Für eine einzelne Berechnung ist die mitgereichte Map eigentlich die bessere Wahl. Der Agent zeigt aber anschaulich, wie Zustand in OTP funktioniert.
+
+### Code
+
+```elixir
+defmodule ShovelAgent do
+  @moduledoc """
+  Wie `Shovel`, aber das Memo liegt in einem Agent statt in einer mitgereichten Map.
+  """
+
+  @doc """
+  Koordinaten des Orts `target`, mit einem Agent als Memo.
+
+      iex> ShovelAgent.solve("A is at 10,20\\nB is -2,+8 from A\\nSHOVEL is between A and B")
+      {9, 24}
+  """
+  def solve(input, target \\ "SHOVEL") do
+  end
+
+  @doc """
+  Koordinaten des Orts `name`; `memo` ist die PID eines Agents mit einer Map.
+
+      iex> instructions = Shovel.parse("A is at 10,20\\nB is -2,+8 from A\\nC is between A and B")
+      iex> {:ok, memo} = Agent.start_link(fn -> %{} end)
+      iex> ShovelAgent.locate("C", instructions, memo)
+      {9, 24}
+      iex> Agent.get(memo, fn map -> map end)
+      %{"A" => {10, 20}, "B" => {8, 28}, "C" => {9, 24}}
+  """
+  def locate(name, instructions, memo) do
+  end
+end
+```
+
+### Laufzeitvergleich
+
+Beide Varianten mit dem echten Input. Die Ergebnisse müssen gleich sein. Die Agent-Variante sollte langsamer sein, weil jeder Memo-Zugriff eine Nachricht zwischen Prozessen ist.
+
+```elixir
+for {label, solver} <- [{"Map", &Shovel.solve/1}, {"Agent", &ShovelAgent.solve/1}] do
+  {micros, result} = :timer.tc(fn -> solver.(puzzle_input) end)
+  {label, result, micros}
+end
+```
+
+## Teil 2
+
+Kommt, sobald Teil 1 gelöst ist.
+
+```elixir
+instructions = Shovel.parse(puzzle_input)
+{Map.has_key?(instructions, "PCH"), Map.has_key?(instructions, "FTH")}
+```
+
+<!-- livebook:{"offset":14484,"stamp":{"token":"XCP.Ld7PuZp6kX89-PsBiHfFibDGQIMwvFCbXRNK31ZMpV-y0k-lMTfEb4IwSesGyA2YmoguwKF_eyfmMtb1IFkhIcx6ct-89-SAq2MAkI7os8HWt4SrPfE","version":2}} -->
