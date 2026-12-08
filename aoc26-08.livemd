@@ -1,0 +1,220 @@
+# AoC 2026 - Tag 8
+
+```elixir
+Mix.install([
+  {:kino_aoc, "~> 0.1.7"}
+])
+```
+
+## Input
+
+Eine Smart Cell, die den persönlichen Input in die Variable `puzzle_input` einliest. Der Session-Cookie kommt aus dem Livebook-Secret `AOC_SESSION`.
+
+<!-- livebook:{"attrs":"eyJhc3NpZ25fdG8iOiJwdXp6bGVfaW5wdXQiLCJkYXkiOiI4Iiwic2Vzc2lvbl9zZWNyZXQiOiJBT0NfU0VTU0lPTiIsInllYXIiOiIyMDI2In0","chunks":null,"kind":"Elixir.KinoAOC.HelperCell","livebook_object":"smart_cell"} -->
+
+```elixir
+{:ok, puzzle_input} =
+  KinoAOC.download_puzzle("2026", "8", System.fetch_env!("LB_AOC_SESSION"))
+```
+
+## Aufgabe
+
+Gesucht ist ein Passwort. Es wird aus einem kurzen **Seed** erzeugt, indem man den Seed Schritt für Schritt verlängert:
+
+* In **Schritt N** (beginnend mit N = 1) nimmt man die N Zeichen ab dem N-ten Zeichen des Strings,
+* dreht sie um
+* und hängt sie hinten an.
+
+Ist der String lang genug, liest man das Passwort ab: `Password length` Zeichen, beginnend beim Zeichen Nummer `Password start`. Gezählt wird ab 1.
+
+Der Input hat diese Form, der Seed ist hier durch Platzhalter ersetzt:
+
+```
+Seed: xxxxxxxx
+Password start: 1349
+Password length: 16
+```
+
+## Beispiel
+
+```elixir
+example_input = """
+Seed: abcde
+Password start: 60
+Password length: 8
+"""
+
+expected_part1 = "dceacbed"
+```
+
+Die ersten Schritte:
+
+* Schritt 1: `abcde`, kopiert wird `a` (Position 1), Ergebnis `abcdea`
+* Schritt 2: `abcdea`, kopiert wird `bc` (Positionen 2–3) als `cb`, Ergebnis `abcdeacb`
+* Schritt 3: `abcdeacb`, kopiert wird `cde` (Positionen 3–5) als `edc`, Ergebnis `abcdeacbedc`
+
+Nach 11 Schritten ist der String 71 Zeichen lang, das Passwort steht an den Positionen 60 bis 67.
+
+## Idee
+
+### Wie lang wird der String?
+
+Schritt N hängt N Zeichen an. Nach N Schritten hat der String die Länge
+
+> L(N) = L₀ + 1 + 2 + … + N = L₀ + N·(N+1)/2
+
+Dabei ist L₀ die Länge des Seeds. Der String wächst also **quadratisch** mit der Zahl der Schritte. Gebraucht wird er bis zur Position `start + length − 1`. Bei einem Start um 1350 sind das rund 50 Schritte und knapp 1400 Zeichen. Das ist winzig, wir können den String also einfach **konstruieren**.
+
+### Strings in Elixir sind Binaries
+
+Ein Elixir-String ist ein **Binary**, eine Folge von Bytes in UTF-8. Daraus folgen zwei Arten, auf Teile zuzugreifen:
+
+* `String.length/1`, `String.at/2`, `String.slice/3` zählen **Zeichen** (genauer: Grapheme). Dafür müssen sie den String von vorn durchlaufen, weil ein Zeichen in UTF-8 ein bis vier Bytes lang sein kann.
+* `byte_size/1` und `binary_part(binary, start, length)` zählen **Bytes**. Sie sind sofort fertig, egal wie lang der String ist.
+
+Unser Input besteht nur aus Kleinbuchstaben, und die sind in UTF-8 je ein Byte lang. Byte und Zeichen fallen also zusammen, und wir können die schnellen Byte-Funktionen nehmen. Achtung: `binary_part` zählt ab **0**, die Aufgabe ab 1. Das N-te Zeichen steht also an Byte-Position N − 1.
+
+Bei der Länge unseres Strings wäre auch `String.slice` schnell genug. Die Byte-Funktionen sind aber das richtige Werkzeug, und man sollte sie kennen.
+
+### Pattern Matching auf Strings
+
+Zum Einlesen gibt es eine elegante Möglichkeit: Mit `<>` kann man nicht nur Strings verbinden, sondern auch **in Mustern** einen festen Anfang abtrennen:
+
+```elixir
+"Seed: " <> seed = "Seed: abcde"
+seed
+# => "abcde"
+```
+
+Passt der Anfang nicht, gibt es einen `MatchError`. Das funktioniert nur, wenn der **feste Teil vorn** steht. `seed <> "x" = …` ist kein gültiges Muster, weil die Länge von `seed` nicht bekannt wäre.
+
+Das lässt sich mit dem Muster für Listen kombinieren. Die drei Zeilen des Inputs werden auf einen Schlag zerlegt:
+
+```elixir
+["Seed: " <> seed, "Password start: " <> start, "Password length: " <> length] = lines
+```
+
+### Wiederholen, bis der String lang genug ist
+
+Wie oft der Schritt nötig ist, steht vorher nicht fest, das ist eine `while`-Schleife in Python. In Elixir schreibt man dafür eine **rekursive Funktion mit Guard**:
+
+* Ist der String lang genug, wird er zurückgegeben. Das ist der Abbruchfall, geprüft mit einem Guard wie `when byte_size(string) >= min_length`.
+* Sonst ruft sich die Funktion mit dem verlängerten String und N + 1 selbst auf.
+
+Der rekursive Aufruf ist die letzte Aktion der Funktion, sie ist also **endrekursiv**. Die BEAM macht daraus eine Schleife ohne wachsenden Stack.
+
+Neben `string` und `min_length` braucht die Rekursion noch die aktuelle Schrittnummer N. Die soll der Aufrufer aber nicht angeben müssen. Deshalb gibt es eine öffentliche Funktion `extend(seed, min_length)`, die eine private Hilfsfunktion `grow(string, n, min_length)` mit `n = 1` startet. Dieses Muster, öffentlich schlanke Signatur und privat ein zusätzlicher Akkumulator, ist in Elixir sehr verbreitet.
+
+## Lösung
+
+Ein Modul `Password`. Die Zelle gibt die Hüllen mit Parametern vor, die Doctests sind zunächst rot. Grün werden sie von unten nach oben: `step`, dann `extend` mit `grow`, dann `parse`, dann `solve`.
+
+### Funktionen
+
+In Step-down-Reihenfolge:
+
+**`solve(input)`**: das Passwort.
+
+* **Schritte:** Mit `parse` Seed, Start und Länge holen. Den Seed mit `extend` mindestens bis zur Länge `start + length − 1` verlängern. Dann mit `binary_part` das Passwort herausschneiden. An die Zählung ab 0 denken.
+
+**`parse(input)`**: liest den Input ein.
+
+* **Rückgabe:** `{seed, start, length}`, Start und Länge als Ganzzahlen
+* **Schritte:** In Zeilen zerlegen (`String.split(input, "\n", trim: true)`), die Liste mit dem Muster von oben zerlegen, Start und Länge mit `String.to_integer/1` umwandeln.
+
+**`extend(seed, min_length)`**: verlängert den Seed, bis er mindestens `min_length` Zeichen hat.
+
+* **Schritte:** nur `grow(seed, 1, min_length)` aufrufen. Eine einzeilige Funktion kann man auch als `def extend(seed, min_length), do: …` schreiben.
+
+**`step(string, n)`**: ein Schritt des Verfahrens.
+
+* **Schritte:** Mit `binary_part(string, n - 1, n)` die N Zeichen ab dem N-ten holen, mit `String.reverse/1` umdrehen und mit `<>` anhängen. Als Pipe geht das in einer Zeile.
+
+**`grow(string, n, min_length)`** (privat): die Rekursion.
+
+* **Schritte:** zwei Klauseln. Die erste mit Guard gibt den String zurück, wenn er lang genug ist. Die zweite ruft `grow` mit `step(string, n)` und `n + 1` auf. Die Reihenfolge der Klauseln ist hier wichtig: Elixir probiert sie von oben nach unten, und die zweite passt immer.
+
+### Code
+
+```elixir
+defmodule Password do
+  @moduledoc """
+  Erzeugt das Passwort, indem der Seed Schritt für Schritt verlängert wird.
+  """
+
+  @doc """
+  Das Passwort zum Input.
+
+      iex> Password.solve("Seed: abcde\\nPassword start: 60\\nPassword length: 8\\n")
+      "dceacbed"
+  """
+  def solve(input) do
+  end
+
+  @doc """
+  Liest Seed, Startposition und Länge des Passworts ein.
+
+      iex> Password.parse("Seed: abcde\\nPassword start: 60\\nPassword length: 8\\n")
+      {"abcde", 60, 8}
+  """
+  def parse(input) do
+  end
+
+  @doc """
+  Verlängert den Seed, bis er mindestens `min_length` Zeichen hat.
+  Ist er schon lang genug, bleibt er unverändert.
+
+      iex> Password.extend("abcde", 5)
+      "abcde"
+      iex> Password.extend("abcde", 20)
+      "abcdeacbedccaedebcae"
+      iex> Password.extend("abcde", 67)
+      "abcdeacbedccaedebcaecdebcaaccdebcdeaccdebbedeaccdeacbedeaccdceacbedeacc"
+  """
+  def extend(seed, min_length) do
+  end
+
+  @doc """
+  Schritt `n`: die `n` Zeichen ab dem `n`-ten umgedreht anhängen.
+
+      iex> Password.step("abcde", 1)
+      "abcdea"
+      iex> Password.step("abcdea", 2)
+      "abcdeacb"
+      iex> Password.step("abcdeacb", 3)
+      "abcdeacbedc"
+  """
+  def step(string, n) do
+  end
+
+  # Wendet die Schritte n, n + 1, … an, bis der String lang genug ist.
+  defp grow(string, n, min_length) do
+  end
+end
+```
+
+Beim Auswerten der Hülle warnt der Compiler, dass `grow` nicht benutzt wird und dass Parameter unbenutzt sind. Die Warnungen verschwinden, sobald die Funktionen gefüllt sind. Für `grow` brauchst du zwei Klauseln, die Hülle zeigt nur eine.
+
+### Zum Ausprobieren
+
+Wie lang wird der String mit deinem Input, und wie viele Schritte braucht es? Die Formel L(N) = L₀ + N·(N+1)/2 sollte dazu passen.
+
+```elixir
+{seed, start, length} = Password.parse(puzzle_input)
+string = Password.extend(seed, start + length - 1)
+{byte_size(seed), byte_size(string)}
+```
+
+## Teil 1
+
+```elixir
+^expected_part1 = Password.solve(example_input)
+```
+
+```elixir
+Password.solve(puzzle_input)
+```
+
+## Teil 2
+
+Folgt, sobald Teil 1 gelöst ist.
