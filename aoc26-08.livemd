@@ -149,6 +149,11 @@ defmodule Password do
       "dceacbed"
   """
   def solve(input) do
+    {seed, start, length} = parse(input)
+
+    seed
+    |> extend(start + length - 1)
+    |> binary_part(start - 1, length)
   end
 
   @doc """
@@ -158,6 +163,10 @@ defmodule Password do
       {"abcde", 60, 8}
   """
   def parse(input) do
+    ["Seed: " <> seed, "Password start: " <> start, "Password length: " <> length] =
+      String.split(input, "\n", trim: true)
+
+    {seed, String.to_integer(start), String.to_integer(length)}
   end
 
   @doc """
@@ -171,8 +180,7 @@ defmodule Password do
       iex> Password.extend("abcde", 67)
       "abcdeacbedccaedebcaecdebcaaccdebcdeaccdebbedeaccdeacbedeaccdceacbedeacc"
   """
-  def extend(seed, min_length) do
-  end
+  def extend(seed, min_length), do: grow(seed, 1, min_length)
 
   @doc """
   Schritt `n`: die `n` Zeichen ab dem `n`-ten umgedreht anhängen.
@@ -185,11 +193,15 @@ defmodule Password do
       "abcdeacbedc"
   """
   def step(string, n) do
+    string
+    |> binary_part(n - 1, n)
+    |> String.reverse()
+    |> then(&(string <> &1))
   end
 
   # Wendet die Schritte n, n + 1, … an, bis der String lang genug ist.
-  defp grow(string, n, min_length) do
-  end
+  defp grow(string, _n, min_length) when byte_size(string) >= min_length, do: string
+  defp grow(string, n, min_length), do: grow(step(string, n), n + 1, min_length)
 end
 ```
 
@@ -218,3 +230,5 @@ Password.solve(puzzle_input)
 ## Teil 2
 
 Folgt, sobald Teil 1 gelöst ist.
+
+<!-- livebook:{"offset":9019,"stamp":{"token":"XCP.oUFe-nFeVNKaDvcl9VZSf1-Cn2X8xYG-_AiUkWjYP3feTXGEjHTMxtu5dLgiisi9DCQ5FY_fRI04n2bFHxBbWgSmPv0b8YNuWfT458WQz6XXdThruL4","version":2}} -->
