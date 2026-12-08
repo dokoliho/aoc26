@@ -205,8 +205,6 @@ defmodule Password do
 end
 ```
 
-Beim Auswerten der Hülle warnt der Compiler, dass `grow` nicht benutzt wird und dass Parameter unbenutzt sind. Die Warnungen verschwinden, sobald die Funktionen gefüllt sind. Für `grow` brauchst du zwei Klauseln, die Hülle zeigt nur eine.
-
 ### Zum Ausprobieren
 
 Wie lang wird der String mit deinem Input, und wie viele Schritte braucht es? Die Formel L(N) = L₀ + N·(N+1)/2 sollte dazu passen.
@@ -229,6 +227,229 @@ Password.solve(puzzle_input)
 
 ## Teil 2
 
-Folgt, sobald Teil 1 gelöst ist.
+### Aufgabe
 
-<!-- livebook:{"offset":9019,"stamp":{"token":"XCP.oUFe-nFeVNKaDvcl9VZSf1-Cn2X8xYG-_AiUkWjYP3feTXGEjHTMxtu5dLgiisi9DCQ5FY_fRI04n2bFHxBbWgSmPv0b8YNuWfT458WQz6XXdThruL4","version":2}} -->
+Zur Startposition kommt `100000000000000` hinzu, also 10¹⁴. Im Beispiel beginnt das Passwort damit bei Position 100000000000060 und lautet `edebcaac`.
+
+```elixir
+expected_part2 = "edebcaac"
+```
+
+### Warum Teil 1 nicht mehr reicht
+
+Der String müsste über 10¹⁴ Zeichen lang werden. Das wären rund 100 Terabyte, dafür reicht kein Speicher. Wir brauchen also **nur die 16 gesuchten Zeichen**, ohne den String je zu bauen.
+
+## Idee Teil 2
+
+### Woher stammt das Zeichen an Position p?
+
+Jedes Zeichen nach dem Seed ist eine **Kopie** eines früheren Zeichens. Lässt sich ausrechnen, von welcher Position es kopiert wurde, kann man dorthin springen und von dort weiter, bis man im Seed landet.
+
+Sei L₀ die Länge des Seeds und p > L₀. Dann ist m = p − L₀ die Position im **angehängten** Teil, gezählt ab 1. Nach N Schritten sind insgesamt
+
+> T(N) = 1 + 2 + … + N = N·(N+1)/2
+
+Zeichen angehängt. T(N) heißt **Dreieckszahl**. Das Zeichen gehört also zu dem Schritt N, für den T(N−1) < m ≤ T(N) gilt, und ist dort das **k-te** angehängte Zeichen mit
+
+> k = m − T(N−1), wobei 1 ≤ k ≤ N
+
+In Schritt N wurden die Zeichen an den Positionen N, N+1, …, 2N−1 **umgedreht** angehängt. Das erste angehängte Zeichen ist also das von Position 2N−1, das zweite das von 2N−2 und das k-te das von 2N−k:
+
+> Zeichen(p) = Zeichen(2N − k)
+
+**Prüfung am Beispiel:** p = 8 im Seed `abcde`. Dann ist m = 3. Es gilt T(1) = 1 < 3 ≤ 3 = T(2), also N = 2 und k = 3 − 1 = 2. Damit ist Zeichen(8) = Zeichen(2) = `b`. Und tatsächlich ist `abcdeacb` an Position 8 ein `b`.
+
+### Warum das schnell geht
+
+Die neue Position 2N − k liegt zwischen N und 2N − 1. Weil T(N) ≈ N²/2 gilt, ist N ≈ √(2m). Aus p ≈ 10¹⁴ wird also nach einem Sprung etwa 1,4·10⁷, dann etwa 5.000, dann etwa 100, dann etwa 15. Nach vier oder fünf Sprüngen ist man im Seed.
+
+Anders als bei Tag 7 gibt es **keine Verzweigung**: Jede Position hat genau einen Vorgänger. Ein Memo bringt deshalb nichts, eine einfache Rekursion genügt.
+
+### N berechnen
+
+N ist das kleinste N mit T(N) ≥ m. Hochzählen würde bei m ≈ 10¹⁴ rund 14 Millionen Schritte kosten, und das für jeden Sprung. Stattdessen löst man die quadratische Gleichung N·(N+1)/2 = m:
+
+> N = (√(8m + 1) − 1) / 2
+
+Das Ergebnis ist meist keine ganze Zahl. Gesucht ist die nächstgrößere ganze Zahl.
+
+**Achtung, Gleitkomma:** `:math.sqrt/1` rechnet mit Floats. Ein Float hat 53 Bit Mantisse, ganze Zahlen sind damit nur bis etwa 9·10¹⁵ exakt. Bei m ≈ 10¹⁴ ist 8m + 1 ≈ 8·10¹⁴, das geht noch gut. Bei noch größeren Werten kann das Ergebnis aber um eins danebenliegen. Robust ist folgender Weg:
+
+1. Die Formel liefert eine Näherung. Mit `trunc/1` wird daraus eine ganze Zahl.
+2. Dann **ganzzahlig korrigieren**: Ist T(n) < m, ist n zu klein, also n + 1. Ist T(n − 1) ≥ m, ist n zu groß, also n − 1. Sonst passt n.
+
+Elixir-Ganzzahlen sind beliebig groß, n·(n+1) läuft also nie über.
+
+### `cond`
+
+Für die Korrektur bietet sich `cond` an. Es prüft Bedingungen der Reihe nach und nimmt die erste, die wahr ist, wie `if … elif … else` in Python:
+
+```elixir
+cond do
+  x < 0 -> :negative
+  x == 0 -> :zero
+  true -> :positive
+end
+```
+
+Die letzte Bedingung `true` ist der `else`-Fall. Fehlt er und keine Bedingung ist wahr, gibt es einen `CondClauseError`.
+
+Der Unterschied zu `case`: `case` vergleicht **einen** Wert mit Mustern, `cond` prüft beliebige Bedingungen.
+
+### Das Ergebnis zusammensetzen
+
+`Enum.map_join(enumerable, fun)` wendet `fun` auf jedes Element an und fügt die Ergebnisse zu einem String zusammen, wie `"".join(map(fun, …))` in Python. Die Positionen liefert ein **Range** `first..last`, beide Grenzen inklusive.
+
+### Zwei Verfahren, ein Test
+
+Teil 1 baut den String, Teil 2 rechnet Zeichen direkt aus. Für kleine Positionen müssen beide dasselbe liefern. Das ist ein sehr starker Test: Ein Doctest vergleicht `char_at` für alle 71 Positionen des Beispiels mit dem String aus `Password.extend`.
+
+Ebenso lässt sich `solve` mit dem Offset 0 aufrufen. Dann muss wieder die Lösung aus Teil 1 herauskommen.
+
+## Lösung Teil 2
+
+Ein neues Modul `PasswordJump`, damit `Password` aus Teil 1 unverändert bleibt. `Password.parse` wird wiederverwendet. Die Doctests sind zunächst rot. Grün werden sie von unten nach oben: `triangle`, dann `step_of` mit `adjust`, dann `char_at`, dann `solve`.
+
+### Funktionen
+
+In Step-down-Reihenfolge:
+
+**`solve(input, offset \\ @offset)`**: das Passwort für Teil 2.
+
+* `@offset` ist ein **Modulattribut**, eine Konstante im Modul: `@offset 100_000_000_000_000`. Die Unterstriche in Zahlen dienen nur der Lesbarkeit, wie in Python.
+* **Schritte:** Mit `Password.parse` einlesen. Die erste Position ist `start + offset`. Über den Range der `length` Positionen ab dort `Enum.map_join` mit `char_at` laufen lassen.
+
+**`char_at(seed, p)`**: das Zeichen an Position p, als String aus einem Zeichen.
+
+* **Zwei Klauseln:**
+  1. Mit Guard `when p <= byte_size(seed)`: Das Zeichen liegt im Seed, also `binary_part(seed, p - 1, 1)`.
+  2. Sonst: Mit `step_of(p - byte_size(seed))` das Paar `{n, k}` bestimmen und `char_at(seed, 2 * n - k)` aufrufen.
+
+**`step_of(m)`**: zu einer Position m im angehängten Teil den Schritt und die Stelle darin.
+
+* **Rückgabe:** `{n, k}` mit T(n−1) < m ≤ T(n) und k = m − T(n−1)
+* **Schritte:** Die Näherung `(:math.sqrt(8 * m + 1) - 1) / 2` berechnen, mit `trunc` in eine ganze Zahl umwandeln, mit `adjust` korrigieren, dann k ausrechnen.
+
+**`triangle(n)`**: die Dreieckszahl n·(n+1)/2.
+
+* Ganzzahlig mit `div/2` teilen, nicht mit `/`. `/` liefert in Elixir **immer** einen Float, auch bei `4 / 2`.
+
+**`adjust(n, m)`** (privat): korrigiert die Näherung.
+
+* **Schritte:** ein `cond` mit drei Fällen wie oben beschrieben, in den ersten beiden Fällen rekursiv weiter.
+
+### Code
+
+```elixir
+defmodule PasswordJump do
+  @moduledoc """
+  Bestimmt einzelne Zeichen des verlängerten Strings direkt,
+  ohne ihn zu bauen: jedes Zeichen ist eine Kopie eines früheren.
+  """
+
+  @offset 100_000_000_000_000
+
+  @doc """
+  Das Passwort für Teil 2. Mit `offset` 0 ergibt sich das von Teil 1.
+
+      iex> PasswordJump.solve("Seed: abcde\\nPassword start: 60\\nPassword length: 8\\n")
+      "edebcaac"
+      iex> PasswordJump.solve("Seed: abcde\\nPassword start: 60\\nPassword length: 8\\n", 0)
+      "dceacbed"
+  """
+  def solve(input, offset \\ @offset) do
+    {seed, start, length} = Password.parse(input)
+    first = start + offset
+
+    Enum.map_join(first..(first + length - 1), &char_at(seed, &1))
+  end
+
+  @doc """
+  Das Zeichen an Position `p` (ab 1) des verlängerten Seeds.
+
+      iex> PasswordJump.char_at("abcde", 3)
+      "c"
+      iex> PasswordJump.char_at("abcde", 8)
+      "b"
+      iex> string = Password.extend("abcde", 71)
+      iex> Enum.all?(1..71, fn p -> PasswordJump.char_at("abcde", p) == binary_part(string, p - 1, 1) end)
+      true
+  """
+  def char_at(seed, p) when p <= byte_size(seed), do: binary_part(seed, p - 1, 1)
+
+  def char_at(seed, p) do
+    {n, k} = step_of(p - byte_size(seed))
+    char_at(seed, 2 * n - k)
+  end
+
+  @doc """
+  Schritt `n` und Stelle `k` darin für die `m`-te angehängte Position.
+
+      iex> PasswordJump.step_of(1)
+      {1, 1}
+      iex> PasswordJump.step_of(3)
+      {2, 2}
+      iex> PasswordJump.step_of(4)
+      {3, 1}
+      iex> PasswordJump.step_of(100_000_000_000_000)
+      {14142136, 1749820}
+  """
+  def step_of(m) do
+    n =
+      ((:math.sqrt(8 * m + 1) - 1) / 2)
+      |> trunc()
+      |> adjust(m)
+
+    {n, m - triangle(n - 1)}
+  end
+
+  @doc """
+  Die Dreieckszahl 1 + 2 + … + n.
+
+      iex> PasswordJump.triangle(0)
+      0
+      iex> PasswordJump.triangle(4)
+      10
+  """
+  def triangle(n), do: div(n * (n + 1), 2)
+
+  # Korrigiert eine Näherung n, bis triangle(n - 1) < m <= triangle(n) gilt.
+  defp adjust(n, m) do
+    cond do
+      triangle(n) < m -> adjust(n + 1, m)
+      triangle(n - 1) >= m -> adjust(n - 1, m)
+      true -> n
+    end
+  end
+end
+```
+
+Beim Auswerten der Hülle warnt der Compiler wieder vor unbenutzten Parametern und dem unbenutzten `adjust`. Für `char_at` brauchst du zwei Klauseln, die Hülle zeigt nur eine.
+
+### Zum Ausprobieren
+
+Wie viele Sprünge braucht ein Zeichen? Diese Zelle zeigt die Kette der Positionen für das erste Zeichen deines Passworts. Sie wird erst funktionieren, wenn `step_of` grün ist.
+
+```elixir
+{seed, start, _length} = Password.parse(puzzle_input)
+
+Stream.iterate(start + 100_000_000_000_000, fn p ->
+  {n, k} = PasswordJump.step_of(p - byte_size(seed))
+  2 * n - k
+end)
+|> Enum.take_while(fn p -> p > byte_size(seed) end)
+```
+
+`Stream.iterate/2` erzeugt die unendliche Folge p, f(p), f(f(p)), …, und `Enum.take_while/2` nimmt davon, solange die Position noch außerhalb des Seeds liegt.
+
+## Ergebnis Teil 2
+
+```elixir
+^expected_part2 = PasswordJump.solve(example_input)
+```
+
+```elixir
+PasswordJump.solve(puzzle_input)
+```
+
+<!-- livebook:{"offset":17693,"stamp":{"token":"XCP.r80FKwAYAVn6zy6u5qXEVteyhlDyEz7sclwlisoZ8UTdye5uXkPpBmMTdNime1DYtrLkXCMPvdpycCJapIZCcipT1Mxqh4DDgw0anXjsHRbv72GWS70","version":2}} -->
