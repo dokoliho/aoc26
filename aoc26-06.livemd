@@ -381,11 +381,17 @@ Ein Licht durchläuft drei Phasen: **Start** (warten auf die Nachbarn), **Runden
 **`run_round(state, round)`** (privat): eine Runde, rekursiv bis zum Finalwerden.
 
 * **Schritte:**
+
   1. An alle aktiven Nachbarn `{:round, self(), round}` senden, mit `Enum.each/2`.
+
   2. Von jedem aktiven Nachbarn mit `await` die Antwort einsammeln: `Enum.map/2` liefert eine Liste von Paaren `{neighbor, antwort}`, mit `:active` oder `{:final, value}` als Antwort.
+
   3. Die Antworten aufteilen, jeweils mit einer `for`-Comprehension, deren **Muster im Generator** als Filter wirkt: `for {neighbor, :active} <- answers, do: neighbor` liefert die weiterhin aktiven Nachbarn, `for {_neighbor, {:final, value}} <- answers, do: value` die finalen Werte. Elemente, die nicht zum Muster passen, werden übersprungen.
+
   4. Den neuen Zustand mit der Update-Syntax bilden: `%{state | active: remaining}`.
+
   5. **Gab es finale Werte** (`finished != []`), ist das Licht selbst final, mit dem kleinsten Wert + 1: `finalize(new_state, Enum.min(finished) + 1, round)`.
+
   6. **Sonst** endrekursiv weiter: `run_round(new_state, round + 1)`.
 
   Im Code steht Schritt 5 als Pipe mit `then/2`. `then` reicht den Pipe-Inhalt an eine Funktion weiter, bei der er nicht an erster Stelle steht. Faustregel: Braucht man `then`, damit eine kurze Pipe funktioniert, ist ein direkter Aufruf meist lesbarer.
@@ -435,18 +441,32 @@ defmodule Light do
       iex> receive do msg -> msg after 1000 -> :timeout end
       {:center, 42}
   """
-  def start(id, observer \\ nil) do
-    spawn(fn -> init(id, observer) end)
+  def start(id, observer \\ nil, opts \\ []) do
+    spawn(fn -> init(id, observer, opts) end)
   end
 
   # Startphase: auf die Nachbarn warten, dann Randlicht oder erste Runde.
-  defp init(id, observer) do
+  defp init(id, observer, opts) do
+
+    # Ist eine Zelle ausgangspunkt der Abstandsmeldung mit Abstand 0?
+    # Default (Part 1: jede Randzelle)
+    source? = Keyword.get(opts, :source?, fn pids -> length(pids) < 4 end)
+    
+    # Verhalten, wenn alle umliegenden Zellen final sind (Part 1: an den Starter melden)
+    on_center = Keyword.get(opts, :on_center, fn state -> send(state.starter, {:center, state.id}) end )
+    
     receive do
       {:neighbors, pids, starter} ->
-        state = %{id: id, active: pids, starter: starter, observer: observer}
+        state = %{
+          id: id, 
+          active: pids, 
+          starter: starter, 
+          observer: observer,
+          on_center: on_center
+        }
 
-        if length(pids) < 4 do
-          # Randlicht: sofort final mit Wert 0
+        if source?.(pids) do
+          # Startlicht: sofort final mit Wert 0
           finalize(state, 0, 0)
         else
           # inneres Licht: erste Runde beginnen
@@ -503,7 +523,7 @@ defmodule Light do
     if state.active != [] do
       Enum.each(state.active, fn neighbor -> send(neighbor, {:final, self(), value}) end)
     else
-      send(state.starter, {:center, state.id})
+      state.on_center.(state)
     end
   end
 end
@@ -814,16 +834,23 @@ In Step-down-Reihenfolge:
 * **Rückgabe:** Map von Licht-ID zu `{r, c}`
 * **Schritte:**
   1. Die Ecken bestimmen: IDs mit `MapSet.size(nachbarn) == 2`, sortiert, z. B. mit einer `for`-Comprehension mit Bedingung und `Enum.sort/1`. Die Ecken kann man per Pattern Matching zerlegen: `[a | others] = corners`. `a` ist die kleinste, `others` die übrigen drei.
+
   2. Mit `wave(graph, a)` die Abstände `dist_a` messen.
+
   3. `side` (das ist n−1) ist der kleinste Abstand unter `others`: `others |> Enum.map(&dist_a[&1]) |> Enum.min()`.
+
   4. `b` ist die erste Ecke in `others` mit genau diesem Abstand: `Enum.find/2`.
+
   5. Mit `wave(graph, b)` die Abstände `dist_b` messen.
+
   6. Mit `Map.new/2` für jedes Licht `{r, c}` nach den Formeln berechnen, mit `div(…, 2)`.
 
 **`wave(graph, source)`**: Abstände aller Lichter zu `source`, gemessen mit Licht-Aktoren.
 
 * **Rückgabe:** Map von Licht-ID zum Abstand
+
 * **Schritte:**
+
   1. **Phase 1:** Für jedes Licht `Light.start(id, self(), source?: …, on_center: …)` aufrufen, mit `self()` als Beobachter und den Funktionen aus Schritt 4. Ergebnis ist wie in `Airfield.center` eine Map ID → PID.
   2. **Phase 2:** Jedem Licht wie in `Airfield.center` die Liste der PIDs seiner Nachbarn schicken.
   3. Genau `map_size(graph)` Beobachter-Meldungen `{:final, id, value, _round}` einsammeln und daraus eine Map ID → Abstand bauen, z. B. mit `Map.new(1..n, fn _ -> receive do … end end)`.
@@ -853,6 +880,12 @@ defmodule Untangle do
       {12, 22}
   """
   def solve(input, anchors, target) do
+    coords =
+      input
+      |> Grid.parse()
+      |> coordinates()
+
+    place(anchors, coords, target)
   end
 
   @doc """
@@ -865,6 +898,23 @@ defmodule Untangle do
         6 => {1, 1}, 7 => {2, 0}, 8 => {2, 1}, 9 => {0, 1}}
   """
   def coordinates(graph) do
+    # Ecken: Lichter mit genau zwei Nachbarn, sortiert nach ID
+    corners = for {id, neighbors} <- graph, MapSet.size(neighbors) == 2, do: id
+    [a | others] = Enum.sort(corners)
+
+    # Welle von A; B ist eine Ecke an derselben Kante, Abstand n - 1
+    dist_a = wave(graph, a)
+    side = others |> Enum.map(fn corner -> dist_a[corner] end) |> Enum.min()
+    b = Enum.find(others, fn corner -> dist_a[corner] == side end)
+
+    # Welle von B
+    dist_b = wave(graph, b)
+
+    Map.new(graph, fn {id, _neighbors} ->
+      r = div(dist_a[id] + dist_b[id] - side, 2)
+      c = div(dist_a[id] - dist_b[id] + side, 2)
+      {id, {r, c}}
+    end)
   end
 
   @doc """
@@ -875,6 +925,32 @@ defmodule Untangle do
       %{1 => 3, 2 => 0, 3 => 4, 4 => 2, 5 => 1, 6 => 2, 7 => 2, 8 => 3, 9 => 1}
   """
   def wave(graph, source) do
+    # Phase 1: Lichter starten, die Zelle ist Beobachter, nur source startet die Welle
+    pids =
+      Map.new(graph, fn {id, _neighbors} ->
+        pid =
+          Light.start(id, self(),
+            source?: fn _pids -> id == source end,
+            on_center: fn _state -> :ok end
+          )
+
+        {id, pid}
+      end)
+
+    # Phase 2: jedem Licht die PIDs seiner Nachbarn schicken
+    Enum.each(graph, fn {id, neighbors} ->
+      neighbor_pids = Enum.map(neighbors, fn neighbor -> pids[neighbor] end)
+      send(pids[id], {:neighbors, neighbor_pids, self()})
+    end)
+
+    # von jedem Licht genau eine Beobachter-Meldung einsammeln
+    Map.new(1..map_size(graph), fn _ ->
+      receive do
+        {:final, id, value, _round} -> {id, value}
+      after
+        10_000 -> raise "Welle unvollständig"
+      end
+    end)
   end
 
   @doc """
@@ -885,6 +961,24 @@ defmodule Untangle do
       {12, 22}
   """
   def place(anchors, coords, target) do
+    [{id1, {x1, y1}}, {id2, {x2, y2}}, {id3, {x3, y3}}] = anchors
+    {r1, c1} = coords[id1]
+    {r2, c2} = coords[id2]
+    {r3, c3} = coords[id3]
+
+    # Differenzen im Gitter und in der Ebene, jeweils relativ zum ersten Anker
+    {d1r, d1c} = {r2 - r1, c2 - c1}
+    {d2r, d2c} = {r3 - r1, c3 - c1}
+    {dx1, dy1} = {x2 - x1, y2 - y1}
+    {dx2, dy2} = {x3 - x1, y3 - y1}
+
+    # Cramersche Regel für u (Schritt in r-Richtung) und v (Schritt in c-Richtung)
+    det = d1r * d2c - d1c * d2r
+    {ux, uy} = {div(dx1 * d2c - dx2 * d1c, det), div(dy1 * d2c - dy2 * d1c, det)}
+    {vx, vy} = {div(dx2 * d1r - dx1 * d2r, det), div(dy2 * d1r - dy1 * d2r, det)}
+
+    {rt, ct} = coords[target]
+    {x1 + (rt - r1) * ux + (ct - c1) * vx, y1 + (rt - r1) * uy + (ct - c1) * vy}
   end
 end
 ```
@@ -944,3 +1038,5 @@ Mit den Gitterkoordinaten aus `coordinates` lässt sich jetzt auch die Welle aus
 ```elixir
 
 ```
+
+<!-- livebook:{"offset":47669,"stamp":{"token":"XCP.SIKH8_KjJfxSnAYFjIRJgN0Kvnyasnq7bPA2j_cFLIISIiqSUGYwpufokSR32Lgm5oYvSJXf1_kh3ig_TiMWXXG5GpqHLSjNt0dGg8GP7LwMcYdGAkQ","version":2}} -->
