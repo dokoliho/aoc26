@@ -1,0 +1,391 @@
+# AoC 2026 - Tag 9
+
+```elixir
+Mix.install([
+  {:kino_aoc, "~> 0.1.7"}
+])
+```
+
+## Input
+
+Eine Smart Cell, die den persönlichen Input in die Variable `puzzle_input` einliest. Der Session-Cookie kommt aus dem Livebook-Secret `AOC_SESSION`.
+
+<!-- livebook:{"attrs":"eyJhc3NpZ25fdG8iOiJwdXp6bGVfaW5wdXQiLCJkYXkiOiI5Iiwic2Vzc2lvbl9zZWNyZXQiOiJBT0NfU0VTU0lPTiIsInllYXIiOiIyMDI2In0","chunks":null,"kind":"Elixir.KinoAOC.HelperCell","livebook_object":"smart_cell"} -->
+
+```elixir
+{:ok, puzzle_input} =
+  KinoAOC.download_puzzle("2026", "9", System.fetch_env!("LB_AOC_SESSION"))
+```
+
+## Aufgabe
+
+Eine Platine ist als Gitter skizziert. Jedes Feld ist eines davon:
+
+* `#`: ein Hindernis, hier verläuft keine Leiterbahn.
+* `.`: eine beschädigte Leiterbahn. Hier muss eine Bahn sein, ihre Form ist aber unbekannt.
+* `|` und `-`: gerade Bahnen, senkrecht bzw. waagrecht.
+* `F`, `7`, `L`, `J`: Ecken. `F` verbindet nach unten und rechts, `7` nach unten und links, `L` nach oben und rechts, `J` nach oben und links.
+
+Jede Bahn verbindet **genau zwei** Richtungen. Daraus lassen sich manche beschädigten Felder erschließen. Gesucht ist die **Druckzeit** aller bekannten Bahnen, der vorhandenen und der erschlossenen:
+
+* Grundzeit je Form: `|` 2, `-` 3, `F` 5, `7` 7, `L` 11, `J` 13 Mikrosekunden
+* mal **Positionsfaktor** 1 + Zeile + 1000 · Spalte, Zeile und Spalte ab 0 gezählt
+
+Hindernisse und nicht erschließbare Felder zählen nicht.
+
+## Beispiel
+
+```elixir
+example_input = """
+...#..
+......
+F...F.
+L..7..
+......
+...#..
+"""
+
+expected_part1 = 290_521
+```
+
+Erschließen lässt sich daraus:
+
+```
+F-7#F7
+L.....
+F..JF.
+L..7..
+F.....
+L-J#LJ
+```
+
+* Oben links muss ein `F` stehen, weil oben und links nichts ist.
+* Links neben dem oberen Hindernis muss ein `7` stehen: Nach oben geht nichts, nach rechts ist das Hindernis.
+* Dazwischen bleibt nur `-`, weil beide Nachbarn schon zu diesem Feld zeigen.
+
+## Idee
+
+### Eine Regel für alles
+
+Zwei benachbarte Felder müssen sich **einig** sein. Zeigt ein Feld nach Osten, muss sein östlicher Nachbar nach Westen zeigen, und umgekehrt. Ist der Nachbar ein Hindernis oder liegt er außerhalb des Bretts, darf in diese Richtung keine Verbindung gehen.
+
+Damit lässt sich für ein beschädigtes Feld prüfen, welche der sechs Formen **passen**. Für jede der vier Richtungen gilt:
+
+* **Rand oder Hindernis:** Die Form darf nicht in diese Richtung zeigen.
+* **Bekannte Bahn:** Die Form zeigt genau dann in diese Richtung, wenn der Nachbar zurückzeigt.
+* **Beschädigtes Feld:** Alles ist möglich, der Nachbar schränkt nicht ein.
+
+Passt genau eine Form, ist das Feld erschlossen.
+
+### Wiederholen bis zum Fixpunkt
+
+Ein erschlossenes Feld ist eine neue bekannte Bahn und kann seinerseits Nachbarn festlegen. Deshalb läuft man **Runde um Runde** über alle beschädigten Felder, bis in einer Runde nichts mehr gesetzt wird. Dieser Zustand heißt **Fixpunkt**.
+
+In Elixir ist das eine rekursive Funktion: eine Runde ausführen, das Ergebnis mit dem Gitter davor vergleichen. Sind beide gleich, ist man fertig, sonst geht es mit dem neuen Gitter weiter. Maps lassen sich mit `==` direkt vergleichen.
+
+Innerhalb einer Runde wird das Gitter mit `reduce` weitergereicht. Ein Feld, das früh in der Runde gesetzt wird, hilft also schon den späteren Feldern derselben Runde. Das spart Runden, am Ergebnis ändert es nichts.
+
+### Reicht das? Ein kleiner Beweis
+
+Naheliegend wäre ein mächtigeres Verfahren: Für jedes beschädigte Feld merkt man sich die **Menge** der noch möglichen Formen, nicht nur „bekannt“ oder „unbekannt“. Dann könnte auch ein unentschiedenes Feld seinen Nachbarn etwas mitteilen, etwa „ich zeige sicher zu dir, ich weiß nur noch nicht, ob als `|` oder als `F`“. In der KI heißt das **Kantenkonsistenz** (Arc Consistency, Algorithmus AC-3). Historisch ist es der **Waltz-Algorithmus** zum Beschriften von Strichzeichnungen, also fast genau diese Aufgabe.
+
+Hier bringt das aber nichts. Für ein Feld ist jede Richtung entweder **offen** (der Nachbar zeigt sicher her), **zu** (Rand, Hindernis oder ein Nachbar, der sicher nicht herzeigt) oder **frei** (der Nachbar ist unentschieden). Die passenden Formen sind genau die Paare von Richtungen, die alle offenen enthalten und keine geschlossene. Kann ein unentschiedenes Feld einem Nachbarn trotzdem etwas Sicheres über die Richtung zu ihm sagen?
+
+* **Zwei offene Richtungen:** Dann ist das Feld schon eindeutig.
+* **Eine offene Richtung:** Die Kandidaten sind „offen + eine freie Richtung“. Bei nur einer freien Richtung ist das Feld eindeutig. Bei mehreren kommt jede freie Richtung in einem Kandidaten vor und in einem anderen nicht. Sicheres gibt es also nicht.
+* **Keine offene Richtung:** Die Kandidaten sind alle Paare aus den freien Richtungen. Bei zwei freien Richtungen ist das Feld eindeutig. Bei drei oder vier liegt jede in manchen Paaren und in anderen nicht.
+
+Sicher ist eine Richtung bei einem unentschiedenen Feld also nur, wenn sie schon vorher offen oder zu war. Das wusste es aber vom Nachbarn selbst. **Neue Information geht nur von eindeutigen Feldern aus**, und genau die nutzt unser Verfahren.
+
+Der Grund liegt im Formenvorrat: Er besteht aus **allen** Paaren von vier Richtungen, die Richtungen sind also voneinander unabhängig. Gäbe es zum Beispiel nur `F` und `7`, hätte ein Feld mit beiden Kandidaten sicher einen Anschluss nach unten, ohne eindeutig zu sein. Dann bräuchte man die Mengen.
+
+### Datenstruktur
+
+* **Gitter:** eine Map `{zeile, spalte} => zeichen`, **ohne** die Hindernisse. Ein fehlender Schlüssel heißt dann „Rand oder Hindernis“. Beides wird gleich behandelt, `Map.get/2` liefert in beiden Fällen `nil`.
+* **Zeichen als Zahlen:** `?F` ist in Elixir der Zahlenwert des Zeichens F, also 70, wie `ord("F")` in Python. `String.to_charlist/1` macht aus einem String eine Liste solcher Zahlen. Damit lassen sich Zeichen in Mustern verwenden, etwa `{position, ?.}`.
+* **Formen:** Die Map `@connections` ordnet jeder Form ihre zwei Richtungen zu, als Atome wie `:north`.
+
+### Neu: Modulattribute als Daten, `for` mit `reduce:`
+
+**Modulattribute** wie `@connections` sind Konstanten, die beim Kompilieren feststehen. Sie eignen sich gut für Tabellen. Wie an Tag 8 bei `@offset` werden sie mit `@name wert` gesetzt und mit `@name` gelesen.
+
+Eine `for`-Comprehension kann statt einer Liste auch einen **Akkumulator** aufbauen, mit `reduce:`:
+
+```elixir
+for x <- [1, 2, 3], reduce: 0 do
+  sum -> sum + x
+end
+# => 6
+```
+
+Das ist dasselbe wie `Enum.reduce`, erlaubt aber die Muster und Filter von `for`. So läuft `for {position, ?.} <- grid, reduce: grid do … end` nur über die beschädigten Felder und reicht dabei das Gitter weiter.
+
+## Lösung
+
+Ein Modul `Mainboard`. Die Zelle gibt die Modulattribute vollständig vor und die Funktionen als Hüllen, die Doctests sind zunächst rot. Grün werden sie von unten nach oben: zuerst die privaten Helfer, dann `fits?`, `candidates`, `tile_time`, `print_time`, `parse`, `deduce`, `solve`.
+
+### Funktionen
+
+In Step-down-Reihenfolge:
+
+**`solve(input)`**: die Druckzeit.
+
+* **Schritte:** `parse`, `deduce`, `print_time` als Pipe.
+
+**`parse(input)`**: das Gitter ohne Hindernisse.
+
+* **Schritte:** eine `for`-Comprehension mit zwei Generatoren: einer über die Zeilen mit `Enum.with_index/1`, einer über die Zeichen der Zeile, ebenfalls mit Index. Dazu der Filter `char != ?#` und `into: %{}`.
+
+**`deduce(grid)`**: erschließt, was sich erschließen lässt.
+
+* **Schritte:** mit `sweep` eine Runde ausführen. Ist das Ergebnis gleich `grid`, zurückgeben, sonst `deduce` mit dem Ergebnis aufrufen.
+
+**`print_time(grid)`**: die Summe der Druckzeiten.
+
+* **Schritte:** über alle Einträge außer `?.` laufen und `tile_time` aufsummieren. Mit `for … reduce: 0` oder mit `Enum.reject` und `Enum.sum`.
+
+**`tile_time(shape, position)`**: die Druckzeit eines Felds.
+
+* **Schritte:** Grundzeit aus `@base_times` mal `1 + row + 1000 * col`. Die Position am besten schon im Funktionskopf zerlegen: `def tile_time(shape, {row, col})`.
+
+**`candidates(grid, position)`**: alle Formen, die an dieser Stelle passen.
+
+* **Schritte:** `Enum.filter` über `@shapes` mit `fits?`.
+
+**`fits?(grid, position, shape)`**: passt die Form zu allen vier Nachbarn?
+
+* **Schritte:** `Enum.all?` über `@directions`. Für jede Richtung:
+  1. `wants = connects?(shape, direction)`: Will die Form dorthin?
+  2. Den Nachbarn mit `Map.get(grid, move(position, direction))` holen und mit `case` unterscheiden:
+     * `nil`: Rand oder Hindernis, also passt es nur, wenn die Form **nicht** dorthin will.
+     * `?.`: unbekannt, passt immer.
+     * sonst eine Bahn `neighbor`: Es passt, wenn `connects?(neighbor, opposite(direction)) == wants` gilt.
+
+**`sweep(grid)`** (privat): eine Runde.
+
+* **Schritte:** `for {position, ?.} <- grid, reduce: grid`. Im Rumpf mit `case` auf `candidates(acc, position)`: Bei genau einer Form, also dem Muster `[shape]`, das Feld setzen, sonst `acc` unverändert.
+* Wichtig ist `candidates(acc, …)` mit dem **laufenden** Gitter, nicht mit `grid`. Sonst nützen die Felder, die in dieser Runde gesetzt wurden, erst in der nächsten.
+
+**`connects?(shape, direction)`** (privat): zeigt die Form in diese Richtung?
+
+* Mit dem Operator `in`: `direction in @connections[shape]`.
+
+**`opposite(direction)`** und **`move(position, direction)`** (privat): die Gegenrichtung und das Nachbarfeld.
+
+* Je vier Klauseln mit Mustern, eine pro Richtung, z. B. `defp opposite(:north), do: :south` und `defp move({row, col}, :north), do: {row - 1, col}`.
+
+### Code
+
+```elixir
+defmodule Mainboard do
+  @moduledoc """
+  Erschließt beschädigte Leiterbahnen aus ihren Nachbarn, bis sich
+  nichts mehr ändert, und berechnet die Druckzeit.
+  """
+
+  @connections %{
+    ?| => [:north, :south],
+    ?- => [:east, :west],
+    ?F => [:south, :east],
+    ?7 => [:south, :west],
+    ?L => [:north, :east],
+    ?J => [:north, :west]
+  }
+  @base_times %{?| => 2, ?- => 3, ?F => 5, ?7 => 7, ?L => 11, ?J => 13}
+  @shapes Map.keys(@connections)
+  @directions [:north, :south, :east, :west]
+
+  @doc """
+  Die Druckzeit aller bekannten und erschlossenen Bahnen.
+
+      iex> Mainboard.solve("F-7\\n|#|\\nL-J")
+      50104
+      iex> Mainboard.solve("...#..\\n......\\nF...F.\\nL..7..\\n......\\n...#..")
+      290521
+  """
+  def solve(input) do
+    input
+    |> parse()
+    |> deduce()
+    |> print_time()
+  end
+
+  @doc """
+  Das Gitter als Map von `{zeile, spalte}` zum Zeichen, ohne Hindernisse.
+
+      iex> Mainboard.parse("F.\\n#|")
+      %{{0, 0} => ?F, {0, 1} => ?., {1, 1} => ?|}
+  """
+  def parse(input) do
+    for {line, row} <- input |> String.split("\n", trim: true) |> Enum.with_index(),
+        {char, col} <- line |> String.to_charlist() |> Enum.with_index(),
+        char != ?#,
+        into: %{},
+        do: {{row, col}, char}
+  end
+
+  @doc """
+  Setzt beschädigte Felder, solange eines eindeutig ist.
+
+      iex> grid = Mainboard.deduce(Mainboard.parse("...#..\\n......\\nF...F.\\nL..7..\\n......\\n...#.."))
+      iex> {grid[{0, 0}], grid[{0, 1}], grid[{0, 2}], grid[{1, 1}]}
+      {?F, ?-, ?7, ?.}
+  """
+  def deduce(grid) do
+    new_grid = sweep(grid)
+
+    if new_grid == grid do
+      grid
+    else
+      deduce(new_grid)
+    end
+  end
+
+  @doc """
+  Summe der Druckzeiten aller Felder, die nicht `?.` sind.
+
+      iex> Mainboard.print_time(%{{0, 0} => ?F, {0, 1} => ?., {2, 1} => ?J})
+      5 * 1 + 13 * 1003
+  """
+  def print_time(grid) do
+    for {position, shape} <- grid, shape != ?., reduce: 0 do
+      sum -> sum + tile_time(shape, position)
+    end
+  end
+
+  @doc """
+  Druckzeit eines Felds: Grundzeit mal Positionsfaktor.
+
+      iex> Mainboard.tile_time(?J, {25, 2})
+      26338
+  """
+  def tile_time(shape, {row, col}) do
+    @base_times[shape] * (1 + row + 1000 * col)
+  end
+
+  @doc """
+  Alle Formen, die an `position` zu den Nachbarn passen.
+
+      iex> grid = Mainboard.parse("...#..\\n......\\nF...F.\\nL..7..\\n......\\n...#..")
+      iex> Mainboard.candidates(grid, {0, 0})
+      [?F]
+      iex> Mainboard.candidates(grid, {0, 2})
+      [?7]
+      iex> Mainboard.candidates(grid, {0, 1}) |> Enum.sort()
+      Enum.sort([?-, ?F, ?7])
+  """
+  def candidates(grid, position) do
+    Enum.filter(@shapes, fn shape -> fits?(grid, position, shape) end)
+  end
+
+  @doc """
+  Passt `shape` an `position` zu allen vier Nachbarn?
+
+      iex> grid = Mainboard.parse("F.\\n#|")
+      iex> Mainboard.fits?(grid, {0, 1}, ?7)
+      true
+      iex> Mainboard.fits?(grid, {0, 1}, ?-)
+      false
+  """
+  def fits?(grid, position, shape) do
+    wants = Enum.map(@directions, fn direction -> {direction, connects?(shape, direction)} end)
+
+    Enum.all?(wants, fn {direction, want_connection?} ->
+      case Map.get(grid, move(position, direction)) do
+        nil -> not want_connection?
+        ?. -> true
+        neighbor -> connects?(neighbor, opposite(direction)) == want_connection?
+      end
+    end)
+  end
+
+  # Eine Runde: jedes beschädigte Feld setzen, wenn genau eine Form passt.
+  defp sweep(grid) do
+    for {position, ?.} <- grid, reduce: grid do
+      new_grid ->
+        case candidates(new_grid, position) do
+          [shape] -> Map.put(new_grid, position, shape)
+          _ -> new_grid
+        end
+    end
+  end
+
+  # Zeigt die Form in diese Richtung?
+  defp connects?(shape, direction) do
+    direction in @connections[shape]
+  end
+
+  # Die Gegenrichtung (vier Klauseln).
+  defp opposite(:north), do: :south
+  defp opposite(:east), do: :west
+  defp opposite(:south), do: :north
+  defp opposite(:west), do: :east
+
+  # Das Nachbarfeld in dieser Richtung (vier Klauseln).
+  defp move({row, col}, :north), do: {row - 1, col}
+  defp move({row, col}, :south), do: {row + 1, col}
+  defp move({row, col}, :east), do: {row, col + 1}
+  defp move({row, col}, :west), do: {row, col - 1}
+end
+```
+
+Beim Auswerten der Hülle warnt der Compiler vor unbenutzten Parametern und Funktionen. Die Warnungen verschwinden, sobald alles gefüllt ist. Bei `opposite` und `move` zeigt die Hülle nur eine Klausel, gebraucht werden je vier.
+
+Ein Hinweis zu den Doctests: Die erwarteten Werte wie `?F` oder `5 * 1 + 13 * 1003` werden ausgewertet und dann verglichen. `[?F]` zeigt Elixir übrigens als `~c"F"` an, weil eine Liste von Zeichenwerten als Charlist ausgegeben wird.
+
+### Zum Ausprobieren
+
+Das Ergebnis als Bild, damit man sieht, was erschlossen wurde. `render` setzt aus dem Gitter wieder Textzeilen zusammen. Fehlt eine Position, ist dort ein Hindernis.
+
+```elixir
+render = fn grid, input ->
+  lines = String.split(input, "\n", trim: true)
+  height = length(lines)
+  width = lines |> hd() |> String.length()
+
+  for row <- 0..(height - 1) do
+    for col <- 0..(width - 1), into: "" do
+      <<Map.get(grid, {row, col}, ?#)>>
+    end
+  end
+  |> Enum.join("\n")
+  |> IO.puts()
+end
+
+example_input |> Mainboard.parse() |> Mainboard.deduce() |> render.(example_input)
+```
+
+`<<zeichen>>` macht aus einem Zeichenwert wieder einen String aus einem Byte. Das genügt hier, weil alle Zeichen ASCII sind.
+
+## Teil 1
+
+```elixir
+^expected_part1 = Mainboard.solve(example_input)
+```
+
+```elixir
+Mainboard.solve(puzzle_input)
+```
+
+## Teil 2
+
+```elixir
+lines = String.split(puzzle_input, "\n", trim: true)
+
+counts =
+  puzzle_input
+  |> String.replace("\n", "")
+  |> String.graphemes()
+  |> Enum.frequencies()
+
+%{
+  height: length(lines),
+  width: lines |> hd() |> String.length(),
+  damaged: counts["."],
+  obstacles: counts["#"]
+}
+```
+
+Folgt, sobald Teil 1 gelöst ist.
+
+<!-- livebook:{"offset":15445,"stamp":{"token":"XCP.XrNhu0IbiLrb3MbpGmmGYpQN7bjnPB3F33eYv9X8MURA1izsgASrR_hXoWGckNVYsLIac_ofz59itodRCNQipyd9TbNzxecS_Ft_Zeoc1kpcXl4RXoU","version":2}} -->
