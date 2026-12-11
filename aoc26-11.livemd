@@ -1,0 +1,245 @@
+# AoC 2026 - Tag 11
+
+```elixir
+Mix.install([
+  {:kino_aoc, "~> 0.1.7"}
+])
+```
+
+## Input
+
+Eine Smart Cell, die den persönlichen Input in die Variable `puzzle_input` einliest. Der Session-Cookie kommt aus dem Livebook-Secret `AOC_SESSION`.
+
+<!-- livebook:{"attrs":"eyJhc3NpZ25fdG8iOiJwdXp6bGVfaW5wdXQiLCJkYXkiOiIxMSIsInNlc3Npb25fc2VjcmV0IjoiQU9DX1NFU1NJT04iLCJ5ZWFyIjoiMjAyNiJ9","chunks":null,"kind":"Elixir.KinoAOC.HelperCell","livebook_object":"smart_cell"} -->
+
+```elixir
+{:ok, puzzle_input} =
+  KinoAOC.download_puzzle("2026", "11", System.fetch_env!("LB_AOC_SESSION"))
+```
+
+## Aufgabe
+
+Ein Rechner mit nur einem Register, dem **Akkumulator** `acc`, kennt zwei Befehle:
+
+* `acc = acc + X`: X addieren
+* `acc = X - acc`: den Akku von X abziehen
+
+Jeder Befehl kann eine Bedingung tragen, dann wird er nur ausgeführt, wenn sie gilt:
+
+* `… if acc < Y`
+* `… if acc > Y`
+
+Der Akku startet mit der Artikelnummer 2026. Alle Befehle werden einmal von oben nach unten ausgeführt. Danach steht im Akku der gesuchte Lagerort.
+
+## Beispiel
+
+```elixir
+example_input = """
+acc = acc + 48 if acc < 460
+acc = 1538 - acc
+acc = 2109 - acc if acc > 1055
+acc = acc + 513
+acc = acc + -8 if acc > 1554
+acc = 3937 - acc
+acc = 4773 - acc if acc > 2385
+acc = acc + 1 if acc > 2380
+acc = 4765 - acc if acc < 2382
+acc = acc + -1 if acc < 2384
+acc = 4769 - acc if acc < 2385
+acc = acc + -359
+"""
+
+expected_part1 = 3545
+```
+
+## Idee
+
+### Erst übersetzen, dann ausführen
+
+Ein Interpreter hat zwei getrennte Schritte:
+
+1. **Parsen:** Jede Textzeile wird zu einem Datum, mit dem sich leicht rechnen lässt. Hier ein Tupel aus Befehlsart, Zahl und Bedingung:
+   * `acc = acc + 48 if acc < 460` wird zu `{:add, 48, {:<, 460}}`.
+   * `acc = 1538 - acc` wird zu `{:sub_from, 1538, nil}`. `nil` heißt „ohne Bedingung“.
+2. **Ausführen:** `Enum.reduce` über alle Befehle, mit der Artikelnummer als Startwert. Jeder Schritt liefert den neuen Akku.
+
+Die Trennung lohnt sich: Die geparsten Befehle lassen sich später auch anders verwenden als nur zum Ausführen, falls Teil 2 das verlangt.
+
+### Parsen mit Listenmustern
+
+`String.split/1` zerlegt eine Zeile an Leerzeichen:
+
+```elixir
+String.split("acc = acc + 48 if acc < 460")
+# => ["acc", "=", "acc", "+", "48", "if", "acc", "<", "460"]
+```
+
+Die beiden Befehlsarten unterscheiden sich an der **Form der Liste**. Mit `| rest` am Ende eines Listenmusters bindet man alles Übrige an einen Namen:
+
+```elixir
+["acc", "=", "acc", "+", x | rest]   # Addieren, rest ist die Bedingung
+["acc", "=", x, "-", "acc" | rest]   # Abziehen von x
+```
+
+`rest` ist dann entweder `[]` (keine Bedingung) oder `["if", "acc", "<", y]` bzw. mit `">"`. Auch das unterscheidet eine kleine Funktion mit drei Klauseln.
+
+Negative Zahlen wie `-8` sind kein Problem, `String.to_integer("-8")` ergibt `-8`.
+
+### Atome als Vergleichszeichen
+
+Die Bedingung `{:<, 460}` enthält das Atom `:<`. Atome dürfen in Elixir auch aus Operatorzeichen bestehen. Hier dient es nur als Markierung, welche Art Vergleich gemeint ist. Ausgewertet wird es von einer Funktion `holds?` mit einer Klausel je Fall:
+
+* `nil`: gilt immer
+* `{:<, y}`: gilt, wenn `acc < y`
+* `{:>, y}`: gilt, wenn `acc > y`
+
+Genauso hat die Funktion für die Rechnung je Befehlsart eine Klausel. So ist jeder Fall eine eigene, kurze Zeile, statt eines verschachtelten `if`.
+
+## Lösung
+
+Ein Modul `Logistics`. Die Doctests sind zunächst rot. Grün werden sie von unten nach oben: zuerst die privaten Helfer, dann `step`, `run`, `parse_line`, `parse`, `solve`.
+
+### Funktionen
+
+In Step-down-Reihenfolge:
+
+**`solve(input, item \\ 2026)`**: der Lagerort für eine Artikelnummer.
+
+* **Schritte:** `parse`, dann `run` mit `item` als Startwert.
+
+**`parse(input)`**: alle Befehle als Liste.
+
+* **Schritte:** in Zeilen zerlegen, jede mit `parse_line` übersetzen.
+
+**`parse_line(line)`**: eine Zeile als `{op, x, condition}`.
+
+* **Schritte:** `String.split(line)`, dann `case` mit den beiden Listenmustern von oben. Die Zahl mit `String.to_integer`, den Rest mit `condition`.
+
+**`run(program, acc)`**: führt alle Befehle aus.
+
+* **Schritte:** `Enum.reduce(program, acc, &step/2)`. `reduce` übergibt erst das Element, dann den Akkumulator, genau in der Reihenfolge der Parameter von `step`.
+
+**`step(instruction, acc)`**: ein Befehl.
+
+* **Schritte:** Das Tupel im Funktionskopf zerlegen: `{op, x, condition}`. Gilt `holds?(condition, acc)`, das Ergebnis von `apply_op(op, x, acc)`, sonst `acc` unverändert.
+
+**`condition(rest)`** (privat): die Bedingung aus dem Rest der Zeile, drei Klauseln: `[]`, `["if", "acc", "<", y]` und `["if", "acc", ">", y]`.
+
+**`holds?(condition, acc)`** (privat): gilt die Bedingung? Drei Klauseln wie oben.
+
+**`apply_op(op, x, acc)`** (privat): die Rechnung, je eine Klausel für `:add` und `:sub_from`.
+
+### Code
+
+```elixir
+defmodule Logistics do
+  @moduledoc """
+  Ein Interpreter für die Lagersoftware: ein Register, zwei Befehle,
+  optionale Bedingungen.
+  """
+
+  @doc """
+  Der Lagerort für eine Artikelnummer.
+
+      iex> Logistics.solve("acc = acc + 10 if acc < 100\\nacc = 93 - acc", 90)
+      -7
+  """
+  def solve(input, item \\ 2026) do
+    input
+    |> parse()
+    |> run(item)
+  end
+
+  @doc """
+  Alle Befehle als Liste.
+
+      iex> Logistics.parse("acc = acc + 1\\nacc = 5 - acc if acc > 3")
+      [{:add, 1, nil}, {:sub_from, 5, {:>, 3}}]
+  """
+  def parse(input) do
+    input
+    |> String.split("\n", trim: true)
+    |> Enum.map(&parse_line/1)
+  end
+
+  @doc """
+  Eine Zeile als `{op, x, condition}`.
+
+      iex> Logistics.parse_line("acc = acc + 48 if acc < 460")
+      {:add, 48, {:<, 460}}
+      iex> Logistics.parse_line("acc = 1538 - acc")
+      {:sub_from, 1538, nil}
+      iex> Logistics.parse_line("acc = acc + -8 if acc > 1554")
+      {:add, -8, {:>, 1554}}
+  """
+  def parse_line(line) do
+    line
+    |> String.split()
+    |> case do
+      ["acc", "=", "acc", "+", x | rest] -> {:add, String.to_integer(x), condition(rest)}
+      ["acc", "=", x, "-", "acc" | rest] -> {:sub_from, String.to_integer(x), condition(rest)}
+    end
+  end
+
+  @doc """
+  Führt alle Befehle aus, beginnend mit `acc`.
+
+      iex> Logistics.run([{:add, -3, nil}, {:sub_from, 93, nil}], 11)
+      85
+  """
+  def run(program, acc) do
+    Enum.reduce(program, acc, &step/2)
+  end
+
+  @doc """
+  Ein Befehl: nur ausführen, wenn die Bedingung gilt.
+
+      iex> Logistics.step({:add, 10, {:<, 100}}, 90)
+      100
+      iex> Logistics.step({:add, 10, {:<, 100}}, 100)
+      100
+      iex> Logistics.step({:sub_from, 93, nil}, 8)
+      85
+  """
+  def step({op, x, condition}, acc) do
+    if holds?(condition, acc) do
+      apply_op(op, x, acc)
+    else
+      acc
+    end
+  end
+
+  # Die Bedingung aus dem Rest der Zeile (drei Klauseln).
+  defp condition([]), do: nil
+  defp condition(["if", "acc", "<", y]), do: {:<, String.to_integer(y)}
+  defp condition(["if", "acc", ">", y]), do: {:>, String.to_integer(y)}
+
+  # Gilt die Bedingung für diesen Akku? (drei Klauseln)
+  defp holds?(nil, _acc), do: true
+  defp holds?({:<, value}, acc), do: acc < value
+  defp holds?({:>, value}, acc), do: acc > value
+  
+  # Die eigentliche Rechnung (zwei Klauseln).
+  defp apply_op(:add, x, acc), do: x + acc
+  defp apply_op(:sub_from, x, acc), do: x - acc
+
+end
+```
+
+Beim Auswerten der Hülle warnt der Compiler vor unbenutzten Parametern und privaten Funktionen. Bei `condition`, `holds?` und `apply_op` zeigt die Hülle nur eine Klausel, gebraucht werden mehrere.
+
+## Teil 1
+
+```elixir
+^expected_part1 = Logistics.solve(example_input)
+```
+
+```elixir
+Logistics.solve(puzzle_input)
+```
+
+## Teil 2
+
+Folgt, sobald Teil 1 gelöst ist.
+
+<!-- livebook:{"offset":7591,"stamp":{"token":"XCP.WnU7deVgQc8g4a8mmpzi1YkF_Ktrd21lPxDOB0EZz5ZlzGSeFb2TXuFgbqonmBlyNBwH7GHohsTDYpwuLF6inTOJtVHOuh2r0gfrvEKGKF2-Z7W-VjQ","version":2}} -->
